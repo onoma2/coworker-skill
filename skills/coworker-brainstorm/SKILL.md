@@ -18,7 +18,7 @@ Run both coworker analysis paths independently to generate competing technical d
 - The user asks to brainstorm a new feature or structural change.
 - You need to compare 2-3 technical approaches with explicit trade-offs.
 - The task requires a "second opinion" on architecture, data flow, or error handling.
-- The problem is bounded enough for both coworkers to answer from the same explicit file set.
+- The problem is bounded enough for all selected coworkers to answer from the same explicit file set.
 
 ## Do Not Use
 - Tiny tasks where local reading is cheaper than delegation overhead.
@@ -44,15 +44,15 @@ Run both coworker analysis paths independently to generate competing technical d
 1. **Identify the Core Problem**: Define the specific technical goal or challenge.
 2. **Draft the Interrogation Question**: The question MUST force the coworkers into structural design thinking and an **Adversarial Stance**.
    - *Example:* "Propose 2-3 technical approaches for [Goal]. For each, describe Architecture and Data Flow. Then, adopt an ADVERSARIAL STANCE and identify how each approach could fail (auth, data loss, race conditions). Design for system isolation and ground all claims in the context."
-3. **Run the Dual-Coworker Script**:
+3. **Run the Brainstorm Script**:
 
 ```bash
-python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py --paths <files...> --question "<structured adversarial question>" [--dir <working-dir>] [--timeout-sec <seconds>]
+python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py --paths <files...> --question "<structured adversarial question>" [--providers opencode goose ollama] [--max-parallel 2] [--timeout-sec 180]
 ```
 
-4. **Wait for Both Runs**: Ensure both agents reach a terminal state.
+4. **Wait for All Runs**: Ensure all agents reach a terminal state.
 5. **Phase 1: Local Analysis**:
-   - Read both `=== OPENCODE ===` and `=== GOOSE ===` outputs.
+   - Read all provider outputs (e.g., `=== OPENCODE ===`, `=== GOOSE ===`, `=== OLLAMA ===`).
    - Identify consensus (where they agree) and conflicts (where they diverge).
    - Evaluate each approach against **Design for Isolation** (clear purpose, defined interfaces, independent units).
 6. **Phase 2: Self-Review**:
@@ -76,3 +76,6 @@ python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py --paths <file
 - The script calls the repo-local coworker helpers by default; if copied globally, update the helper paths inside the script or keep matching helpers available under `~/.agent/skills/coworker-task/`.
 - Known local CLI failures such as log-file creation errors, local DB checkpoint errors, or similar permission problems should be treated as retry-with-escalation cases, not as task-level disagreements.
 - The underlying `opencode` helper pins `opencode-go/deepseek-v4-flash`; do not use `--pure` here because it would break the opencode side.
+de.
+ underlying `opencode` helper pins `opencode-go/deepseek-v4-flash`; do not use `--pure` here because it would break the opencode side.
+de.

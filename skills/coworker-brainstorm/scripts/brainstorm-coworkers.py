@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run both coworker analysis helpers and print a combined bundle.
+"""Run multiple coworker analysis helpers and print a combined bundle.
 
 This is intended as a deterministic orchestration wrapper for brainstorm tasks:
-1. run opencode coworker analysis
-2. run goose coworker analysis
-3. print both outputs in a stable format for local review
+1. run selected coworker analysis (opencode, goose, ollama)
+2. print outputs in a stable format for local review
 """
 
 from __future__ import annotations
@@ -15,26 +14,25 @@ import re
 import selectors
 import subprocess
 import sys
+import threading
 import time
-
+from concurrent.futures import ThreadPoolExecutor
 
 def _repo_root_from_script() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[3]
 
-
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-WAIT_BANNER = "[wrapper] WAIT FOR BOTH COWORKER RUNS TO FINISH. DO NOT SYNTHESIZE EARLY."
+WAIT_BANNER = "[wrapper] WAIT FOR ALL COWORKER RUNS TO FINISH. DO NOT SYNTHESIZE EARLY."
 WAIT_REMINDER_SEC = 20
-
 
 def _visible_text(text: str) -> str:
     return _ANSI_RE.sub("", text).strip()
 
-
 def _run(
-    cmd: list[str], cwd: pathlib.Path, name: str, preview_lines: int, timeout_sec: int
+    cmd: list[str], cwd: pathlib.Path, name: str, preview_lines: int, timeout_sec: int, print_lock: threading.Lock
 ) -> tuple[int, str, str]:
-    print(WAIT_BANNER, file=sys.stderr)
+    with print_lock:
+        print(WAIT_BANNER, file=sys.stderr)
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
@@ -64,7 +62,8 @@ def _run(
             return 124, "".join(out_head) + out_rest, "".join(err_head) + err_rest + err_timeout
         now = time.monotonic()
         if now - last_reminder >= WAIT_REMINDER_SEC:
-            print(WAIT_BANNER, file=sys.stderr)
+            with print_lock:
+                print(WAIT_BANNER, file=sys.stderr)
             last_reminder = now
         events = selector.select(timeout=min(5, remaining))
         if not events:
@@ -76,7 +75,8 @@ def _run(
                 continue
             visible = _visible_text(line)
             if visible:
-                print(f"[preview {name} {key.data}] {visible}", file=sys.stderr)
+                with print_lock:
+                    print(f"[preview {name} {key.data}] {visible}", file=sys.stderr)
                 shown_lines += 1
             if key.data == "stdout":
                 out_head.append(line)
@@ -96,9 +96,9 @@ def _run(
             out_rest, err_rest = proc.communicate(timeout=min(WAIT_REMINDER_SEC, remaining))
             break
         except subprocess.TimeoutExpired:
-            print(WAIT_BANNER, file=sys.stderr)
+            with print_lock:
+                print(WAIT_BANNER, file=sys.stderr)
     return proc.returncode, "".join(out_head) + out_rest, "".join(err_head) + err_rest
-
 
 def _section(name: str, rc: int, out: str, err: str) -> str:
     status = "success" if rc == 0 else "failure"
@@ -112,13 +112,25 @@ def _section(name: str, rc: int, out: str, err: str) -> str:
         parts.append(err.rstrip())
     return "\n".join(parts)
 
-
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run both opencode and goose coworker analysis for one question"
+        description="Run selected coworker analysis for one question"
     )
     parser.add_argument("--paths", nargs="+", required=True, help="Files to analyze")
     parser.add_argument("--question", required=True, help="One narrow brainstorm question")
+    parser.add_argument(
+        "--providers",
+        nargs="+",
+        choices=["opencode", "goose", "ollama"],
+        default=["opencode", "goose", "ollama"],
+        help="Which coworker providers to run",
+    )
+    parser.add_argument(
+        "--max-parallel",
+        type=int,
+        default=2,
+        help="Maximum number of coworker processes to run in parallel",
+    )
     parser.add_argument(
         "--dir",
         default=".",
@@ -133,7 +145,7 @@ def main() -> int:
         "--timeout-sec",
         type=int,
         default=180,
-        help="Pass this timeout through to both coworker analysis helpers",
+        help="Pass this timeout through to all coworker analysis helpers",
     )
     parser.add_argument(
         "--preview-lines",
@@ -151,63 +163,102 @@ def main() -> int:
         default="skills/coworker-task/scripts/ask-goose.py",
         help="Path to the goose analysis helper, relative to repo root unless absolute",
     )
+    parser.add_argument(
+        "--ollama-helper",
+        default="skills/coworker-task/scripts/ask-ollama.py",
+        help="Path to the ollama analysis helper, relative to repo root unless absolute",
+    )
     args = parser.parse_args()
 
     repo_root = _repo_root_from_script()
 
-    opencode_helper = pathlib.Path(args.opencode_helper)
-    if not opencode_helper.is_absolute():
-        opencode_helper = repo_root / opencode_helper
+    helpers = {
+        "opencode": pathlib.Path(args.opencode_helper),
+        "goose": pathlib.Path(args.goose_helper),
+        "ollama": pathlib.Path(args.ollama_helper),
+    }
 
-    goose_helper = pathlib.Path(args.goose_helper)
-    if not goose_helper.is_absolute():
-        goose_helper = repo_root / goose_helper
+    for name, path in helpers.items():
+        if not path.is_absolute():
+            helpers[name] = repo_root / path
 
-    opencode_cmd = [
-        "python3",
-        str(opencode_helper),
-        "--paths",
-        *args.paths,
-        "--question",
-        args.question,
-        "--dir",
-        args.dir,
-        "--timeout-sec",
-        str(args.timeout_sec),
-        "--preview-lines",
-        str(args.preview_lines),
-    ]
-    if args.pure:
-        opencode_cmd.append("--pure")
+    commands = {}
+    if "opencode" in args.providers:
+        cmd = [
+            "python3",
+            str(helpers["opencode"]),
+            "--paths",
+            *args.paths,
+            "--question",
+            args.question,
+            "--dir",
+            args.dir,
+            "--timeout-sec",
+            str(args.timeout_sec),
+            "--preview-lines",
+            str(args.preview_lines),
+        ]
+        if args.pure:
+            cmd.append("--pure")
+        commands["OPENCODE"] = cmd
 
-    goose_cmd = [
-        "python3",
-        str(goose_helper),
-        "--paths",
-        *args.paths,
-        "--question",
-        args.question,
-        "--timeout-sec",
-        str(args.timeout_sec),
-        "--preview-lines",
-        str(args.preview_lines),
-    ]
+    if "goose" in args.providers:
+        cmd = [
+            "python3",
+            str(helpers["goose"]),
+            "--paths",
+            *args.paths,
+            "--question",
+            args.question,
+            "--timeout-sec",
+            str(args.timeout_sec),
+            "--preview-lines",
+            str(args.preview_lines),
+        ]
+        commands["GOOSE"] = cmd
 
-    op_rc, op_out, op_err = _run(
-        opencode_cmd, repo_root, "OPENCODE", args.preview_lines, args.timeout_sec
-    )
-    goose_rc, goose_out, goose_err = _run(
-        goose_cmd, repo_root, "GOOSE", args.preview_lines, args.timeout_sec
-    )
+    if "ollama" in args.providers:
+        cmd = [
+            "python3",
+            str(helpers["ollama"]),
+            "--paths",
+            *args.paths,
+            "--question",
+            args.question,
+            "--timeout-sec",
+            str(args.timeout_sec),
+            "--preview-lines",
+            str(args.preview_lines),
+        ]
+        commands["OLLAMA"] = cmd
 
-    print(_section("OPENCODE", op_rc, op_out, op_err))
-    print()
-    print(_section("GOOSE", goose_rc, goose_out, goose_err))
+    print_lock = threading.Lock()
+    results = {}
 
-    if op_rc != 0 and goose_rc != 0:
+    def _worker(name: str, cmd: list[str]) -> tuple[str, int, str, str]:
+        rc, out, err = _run(cmd, repo_root, name, args.preview_lines, args.timeout_sec, print_lock)
+        return name, rc, out, err
+
+    if len(commands) > 1 and args.max_parallel > 1:
+        with ThreadPoolExecutor(max_workers=min(args.max_parallel, len(commands))) as executor:
+            futures = [executor.submit(_worker, name, cmd) for name, cmd in commands.items()]
+            for future in futures:
+                name, rc, out, err = future.result()
+                results[name] = (rc, out, err)
+    else:
+        for name, cmd in commands.items():
+            name, rc, out, err = _worker(name, cmd)
+            results[name] = (rc, out, err)
+
+    for name in ["OPENCODE", "GOOSE", "OLLAMA"]:
+        if name in results:
+            rc, out, err = results[name]
+            print(_section(name, rc, out, err))
+            print()
+
+    if any(rc != 0 for rc, _, _ in results.values()):
         return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

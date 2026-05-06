@@ -58,6 +58,11 @@ def build_goose_env(tool_name: str = "goose") -> EnvBundle:
     env["XDG_DATA_HOME"] = str(data)
     return EnvBundle(env=env, base_dir=base)
 
+def build_ollama_env(tool_name: str = "ollama") -> EnvBundle:
+    env = os.environ.copy()
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
+    return EnvBundle(env=env, base_dir=base)
+
 
 def looks_like_env_failure(stderr: str, extra_needles: Iterable[str] = ()) -> bool:
     hay = stderr.lower()
@@ -77,6 +82,17 @@ def looks_like_provider_failure(stdout: str, stderr: str) -> bool:
         "ran into this error:",
         "request failed:",
         "error sending request for url",
+    )
+    return any(needle in hay for needle in needles)
+
+
+def looks_like_ollama_failure(stdout: str, stderr: str) -> bool:
+    hay = f"{stdout}\n{stderr}".lower()
+    needles = (
+        "could not connect to ollama app",
+        "model not found",
+        "try pulling it first",
+        "error:",
     )
     return any(needle in hay for needle in needles)
 

@@ -7,7 +7,7 @@ disable-model-invocation: true
 # Coworker Task
 
 ## Purpose
-Delegate bounded code or document tasks to either `opencode run` or `goose run` while keeping the input corpus explicit and reproducible.
+Delegate bounded code or document tasks to `opencode run`, `goose run`, or `ollama run` while keeping the input corpus explicit and reproducible.
 
 ## Prerequisites
 - Python 3
@@ -17,6 +17,7 @@ Delegate bounded code or document tasks to either `opencode run` or `goose run` 
 ## Tool Choice
 - Prefer `opencode` for larger or easier tasks where explicit file attachments are helpful and session-style tool use is acceptable.
 - Prefer `goose` for medium or harder bounded tasks where a tighter one-shot prompt is preferable.
+- Use `ollama` for offline or privacy-preserving execution. Default models can be customized via the `COWORKER_OLLAMA_MODEL` environment variable.
 - **Constraints:** The `opencode` helpers pin the model to `opencode-go/deepseek-v4-flash`; do not use `--pure` with them because that provider is unavailable in pure mode.
 
 ## When To Delegate
@@ -95,6 +96,7 @@ Verification MUST specifically challenge the **latest changes**:
 3. Choose the runner:
    - `opencode` for larger/easier tasks
    - `goose` for medium/harder tasks
+   - `ollama` for offline tasks
 4. For analysis with `opencode`, run:
 
 ```bash
@@ -119,11 +121,23 @@ python3 skills/coworker-task/scripts/generate-opencode.py --spec "<what to write
 python3 skills/coworker-task/scripts/generate-goose.py --spec "<what to write>" --target <output-file> [--context <reference-file>]
 ```
 
-8. Wait for the helper to complete before doing local analysis or implementation.
-9. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
+8. For analysis with `ollama`, run:
+
+```bash
+python3 skills/coworker-task/scripts/ask-ollama.py --paths <files...> --question "<question>" [--model <model>]
+```
+
+9. For file generation with `ollama`, run:
+
+```bash
+python3 skills/coworker-task/scripts/generate-ollama.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
+```
+
+10. Wait for the helper to complete before doing local analysis or implementation.
+11. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
    - **RED**: If it fails, treat as a task failure.
    - **GREEN**: If it passes, proceed to synthesis.
-10. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
+12. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
 
 ## Workflow Pattern
 

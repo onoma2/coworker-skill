@@ -95,8 +95,7 @@ Verification MUST specifically challenge the **latest changes**:
 2. Write one narrow prompt.
 3. Choose the runner:
    - `opencode` for larger/easier tasks
-   - `goose` for medium/harder tasks
-   - `ollama` for offline tasks
+   - `goose` or `ollama` for medium/harder tasks
 4. For analysis with `opencode`, run:
 
 ```bash

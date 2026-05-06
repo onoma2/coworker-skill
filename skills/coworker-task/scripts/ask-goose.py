@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Delegate explicit file analysis to `goose run -t`."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+
+from coworker_lib import (
+    WAIT_BANNER,
+    build_goose_env,
+    ensure_binary,
+    looks_like_env_failure,
+    looks_like_provider_failure,
+    read_corpus,
+    resolve_text_input,
+    run_with_preview,
+    validate_existing_paths,
+)
+
+
+DEFAULT_SYSTEM = (
+    "You are a precise code/document analyst. Read only the provided corpus "
+    "and answer the question concisely. Quote file paths and line numbers "
+    "when relevant. Output structured bullets, not prose. Keep the answer "
+    "under 800 words. If the corpus is insufficient, say so explicitly."
+)
+
+
+def _build_prompt(corpus: str, question: str) -> str:
+    return (
+        "Use only the corpus below.\n\n"
+        f"<corpus>\n{corpus}\n</corpus>\n\n"
+        f"Question: {question}\n"
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Ask goose to read explicit files and answer one question. "
+            "Exit codes: 0 success, 1 runtime/provider failure, 124 timeout, "
+            "127 missing executable."
+        )
+    )
+    parser.add_argument("--paths", nargs="+", required=True, help="Files to read")
+    parser.add_argument("--question", help="What to extract or answer")
+    parser.add_argument(
+        "--question-file",
+        help="Read the question text from a file instead of --question",
+    )
+    parser.add_argument(
+        "question_text",
+        nargs="?",
+        help="Positional fallback for the question text when --question is omitted",
+    )
+    parser.add_argument(
+        "--system",
+        default=DEFAULT_SYSTEM,
+        help="Override the default analysis instructions",
+    )
+    parser.add_argument(
+        "--goose-bin",
+        default="goose",
+        help="Path to the goose executable",
+    )
+    parser.add_argument(
+        "--timeout-sec",
+        type=int,
+        default=180,
+        help="Kill the delegated CLI if it does not return within this many seconds",
+    )
+    parser.add_argument(
+        "--preview-lines",
+        type=int,
+        default=10,
+        help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
+    )
+    args = parser.parse_args()
+
+    try:
+        args.goose_bin = ensure_binary(args.goose_bin)
+    except FileNotFoundError:
+        print("[ERROR: goose executable not found]", file=sys.stderr)
+        return 127
+    try:
+        args.paths = validate_existing_paths(args.paths)
+        args.question = resolve_text_input(
+            [args.question, args.question_text],
+            args.question_file,
+            direct_flag="--question",
+            file_flag="--question-file",
+        )
+    except (ValueError, OSError) as exc:
+        print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
+        return 2
+
+    corpus = read_corpus(args.paths)
+    prompt = _build_prompt(corpus, args.question)
+
+    try:
+        returncode, out, err, out_head_len, err_head_len = run_with_preview(
+            [
+                args.goose_bin,
+                "run",
+                "--no-session",
+                "-q",
+                "--system",
+                args.system,
+                "-t",
+                prompt,
+            ],
+            env_bundle=build_goose_env("goose"),
+            timeout_sec=args.timeout_sec,
+            preview_lines=args.preview_lines,
+            wait_banner=WAIT_BANNER,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"[TIMEOUT ERROR: goose did not return within {args.timeout_sec} seconds.]",
+            file=sys.stderr,
+        )
+        return 124
+    except FileNotFoundError:
+        print("[ERROR: goose executable not found]", file=sys.stderr)
+        return 127
+    except Exception as exc:
+        print(f"[ERROR: failed to execute goose: {exc}]", file=sys.stderr)
+        return 1
+
+    if out[out_head_len:]:
+        print(out[out_head_len:].rstrip())
+    if err[err_head_len:]:
+        if returncode != 0 and looks_like_env_failure(err):
+            print(
+                "[ENVIRONMENT ERROR: goose failed due to local state/log/permission setup. "
+                "Retry this helper with escalated permissions.]",
+                file=sys.stderr,
+            )
+        print(err[err_head_len:].rstrip(), file=sys.stderr)
+
+    if looks_like_provider_failure(out, err):
+        return 1
+
+    return returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

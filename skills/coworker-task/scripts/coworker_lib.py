@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import os
+import pathlib
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from typing import Iterable
+
+
+WAIT_BANNER = (
+    "[wrapper] WAIT FOR WRAPPER TO FINISH. "
+    "DO NOT CONTINUE LOCAL ANALYSIS OR IMPLEMENTATION."
+)
+WAIT_REMINDER_SEC = 20
+
+
+@dataclass
+class EnvBundle:
+    env: dict[str, str]
+    base_dir: pathlib.Path
+
+
+def _kill_child(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+
+
+def build_opencode_env(tool_name: str = "opencode") -> EnvBundle:
+    env = os.environ.copy()
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
+    state = base / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    env["XDG_STATE_HOME"] = str(state)
+    return EnvBundle(env=env, base_dir=base)
+
+
+def build_goose_env(tool_name: str = "goose") -> EnvBundle:
+    env = os.environ.copy()
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
+    state = base / "state"
+    data = base / "data"
+    state.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
+    env["XDG_STATE_HOME"] = str(state)
+    env["XDG_DATA_HOME"] = str(data)
+    return EnvBundle(env=env, base_dir=base)
+
+
+def looks_like_env_failure(stderr: str, extra_needles: Iterable[str] = ()) -> bool:
+    hay = stderr.lower()
+    needles = (
+        "failed to create log file",
+        "permissiondenied",
+        "operation not permitted",
+        "initializing rolling file appender failed",
+        *extra_needles,
+    )
+    return any(needle in hay for needle in needles)
+
+
+def looks_like_provider_failure(stdout: str, stderr: str) -> bool:
+    hay = f"{stdout}\n{stderr}".lower()
+    needles = (
+        "ran into this error:",
+        "request failed:",
+        "error sending request for url",
+    )
+    return any(needle in hay for needle in needles)
+
+
+def ensure_binary(bin_name: str) -> str:
+    resolved = shutil.which(bin_name)
+    if resolved is None:
+        raise FileNotFoundError(bin_name)
+    return resolved
+
+
+def resolve_text_input(
+    direct_values: Iterable[str | None],
+    file_value: str | None,
+    *,
+    direct_flag: str,
+    file_flag: str,
+    min_len: int = 8,
+) -> str:
+    direct_candidates = [value for value in direct_values if value and value.strip()]
+    has_direct = bool(direct_candidates)
+    has_file = bool(file_value and file_value.strip())
+    if len(direct_candidates) > 1:
+        raise ValueError(
+            f"Provide only one inline source for {direct_flag}; do not combine the flag and positional text."
+        )
+    if has_direct and has_file:
+        raise ValueError(f"Provide only one of {direct_flag} or {file_flag}.")
+    if has_file:
+        text = pathlib.Path(file_value).read_text(errors="replace")
+    elif has_direct:
+        text = direct_candidates[0]
+    else:
+        raise ValueError(f"One of {direct_flag} or {file_flag} is required.")
+    stripped = text.strip()
+    if len(stripped) < min_len:
+        raise ValueError(
+            f"{direct_flag} content is too short; provide a more specific prompt."
+        )
+    return stripped
+
+
+def validate_existing_paths(paths: Iterable[str], *, flag: str = "--paths") -> list[str]:
+    resolved: list[str] = []
+    missing: list[str] = []
+    for raw in paths:
+        path = pathlib.Path(raw)
+        if path.exists():
+            resolved.append(raw)
+        else:
+            missing.append(raw)
+    if missing:
+        raise ValueError(f"{flag} contains missing path(s): {', '.join(missing)}")
+    if not resolved:
+        raise ValueError(f"{flag} requires at least one existing path.")
+    return resolved
+
+
+def numbered_text(text: str) -> str:
+    lines = text.splitlines()
+    if not lines:
+        return "0001: "
+    return "\n".join(f"{idx:04d}: {line}" for idx, line in enumerate(lines, start=1))
+
+
+def read_corpus(paths: Iterable[str]) -> str:
+    docs: list[str] = []
+    for raw_path in paths:
+        path = pathlib.Path(raw_path)
+        try:
+            content = path.read_text(errors="replace")
+        except Exception as exc:
+            docs.append(
+                f"<file path='{path}' status='error'>\n"
+                f"[read failed: {exc}]\n"
+                f"</file>"
+            )
+            continue
+        docs.append(f"<file path='{path}'>\n{numbered_text(content)}\n</file>")
+    return "\n\n".join(docs)
+
+
+def read_reference(path_str: str) -> str:
+    path = pathlib.Path(path_str)
+    content = path.read_text(errors="replace")
+    return f"<reference path='{path}'>\n{content}\n</reference>\n"
+
+
+def strip_fences(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return text
+    lines = stripped.splitlines()
+    if not lines:
+        return text
+    body = "\n".join(lines[1:])
+    if body.endswith("```"):
+        body = body[:-3]
+    return body.lstrip("\n").rstrip() + "\n"
+
+
+def extract_sentinel_block(text: str, begin: str, end: str) -> str | None:
+    if begin in text and end in text:
+        start = text.index(begin) + len(begin)
+        finish = text.index(end, start)
+        return text[start:finish].lstrip("\n").rstrip() + "\n"
+    return None
+
+
+def run_with_preview(
+    cmd: list[str],
+    env_bundle: EnvBundle,
+    timeout_sec: int,
+    preview_lines: int,
+    *,
+    wait_banner: str = WAIT_BANNER,
+    stdout_preview_label: str | None = None,
+    stderr_preview_label: str | None = None,
+) -> tuple[int, str, str, int, int]:
+    print(wait_banner, file=sys.stderr)
+    proc = subprocess.Popen(
+        cmd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env_bundle.env,
+    )
+    previous_handlers: dict[int, object] = {}
+
+    def _signal_handler(signum: int, frame: object) -> None:
+        _kill_child(proc)
+        raise KeyboardInterrupt
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.getsignal(signum)
+        signal.signal(signum, _signal_handler)
+
+    try:
+        start = time.monotonic()
+        out_head: list[str] = []
+        err_head: list[str] = []
+        selector = selectors.DefaultSelector()
+        if proc.stdout is not None:
+            selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        if proc.stderr is not None:
+            selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        shown_lines = 0
+        last_reminder = start
+        while selector.get_map() and shown_lines < preview_lines:
+            remaining = timeout_sec - (time.monotonic() - start)
+            if remaining <= 0:
+                _kill_child(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            now = time.monotonic()
+            if now - last_reminder >= WAIT_REMINDER_SEC:
+                print(wait_banner, file=sys.stderr)
+                last_reminder = now
+            events = selector.select(timeout=remaining)
+            if not events:
+                _kill_child(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            for key, _ in events:
+                line = key.fileobj.readline()
+                if line == "":
+                    selector.unregister(key.fileobj)
+                    continue
+                if key.data == "stdout":
+                    out_head.append(line)
+                    if line.strip():
+                        if stdout_preview_label is None:
+                            print(line, end="")
+                        else:
+                            print(f"{stdout_preview_label}{line.rstrip()}", file=sys.stderr)
+                        shown_lines += 1
+                else:
+                    err_head.append(line)
+                    if line.strip():
+                        if stderr_preview_label is None:
+                            print(line, end="", file=sys.stderr)
+                        else:
+                            print(f"{stderr_preview_label}{line.rstrip()}", file=sys.stderr)
+                        shown_lines += 1
+
+        while True:
+            wait_chunk = min(
+                WAIT_REMINDER_SEC,
+                timeout_sec - (time.monotonic() - start),
+            )
+            if wait_chunk <= 0:
+                _kill_child(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            try:
+                out_rest, err_rest = proc.communicate(timeout=wait_chunk)
+                break
+            except subprocess.TimeoutExpired:
+                print(wait_banner, file=sys.stderr)
+
+        out_prefix = "".join(out_head)
+        err_prefix = "".join(err_head)
+        return proc.returncode, out_prefix + out_rest, err_prefix + err_rest, len(out_prefix), len(err_prefix)
+    except KeyboardInterrupt:
+        _kill_child(proc)
+        raise
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
+        shutil.rmtree(env_bundle.base_dir, ignore_errors=True)

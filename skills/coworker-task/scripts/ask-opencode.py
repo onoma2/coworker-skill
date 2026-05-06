@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Delegate explicit file analysis to `opencode run`.
+
+This keeps the user's original Kimi-style interface:
+  - pass explicit paths
+  - ask one question
+  - get one concise answer back
+
+This wrapper prefers `opencode run --file` attachments so the prompt stays
+small and the file set stays explicit. A numbered corpus fallback remains
+available for cases where inline citations are more reliable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import subprocess
+import sys
+
+from coworker_lib import (
+    WAIT_BANNER,
+    build_opencode_env,
+    ensure_binary,
+    looks_like_env_failure,
+    read_corpus,
+    resolve_text_input,
+    run_with_preview,
+    validate_existing_paths,
+)
+
+
+DEFAULT_SYSTEM = (
+    "You are a precise code/document analyst. Read only the provided corpus "
+    "and answer the question concisely. Quote file paths and line numbers "
+    "when relevant. Output structured bullets, not prose. Keep the answer "
+    "under 800 words. If the corpus is insufficient, say so explicitly."
+)
+
+DEFAULT_OPENCODE_MODEL = "opencode-go/deepseek-v4-flash"
+
+
+def _build_prompt(corpus: str, question: str, system: str) -> str:
+    return (
+        f"{system}\n\n"
+        "Use only the corpus below.\n\n"
+        f"<corpus>\n{corpus}\n</corpus>\n\n"
+        f"Question: {question}\n"
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Ask opencode to read explicit files and answer one question. "
+            "Exit codes: 0 success, 1 runtime failure, 2 config error, "
+            "124 timeout, 127 missing executable."
+        )
+    )
+    parser.add_argument("--paths", nargs="+", required=True, help="Files to read")
+    parser.add_argument("--question", help="What to extract or answer")
+    parser.add_argument(
+        "--question-file",
+        help="Read the question text from a file instead of --question",
+    )
+    parser.add_argument(
+        "question_text",
+        nargs="?",
+        help="Positional fallback for the question text when --question is omitted",
+    )
+    parser.add_argument(
+        "--dir",
+        default=".",
+        help="Directory to run opencode in",
+    )
+    parser.add_argument(
+        "--system",
+        default=DEFAULT_SYSTEM,
+        help="Override the default analysis instructions",
+    )
+    parser.add_argument(
+        "--opencode-bin",
+        default="opencode",
+        help="Path to the opencode executable",
+    )
+    parser.add_argument(
+        "--inline-corpus",
+        action="store_true",
+        help="Inline numbered file contents into the prompt instead of using --file",
+    )
+    parser.add_argument(
+        "--pure",
+        action="store_true",
+        help="Run opencode with --pure",
+    )
+    parser.add_argument(
+        "--timeout-sec",
+        type=int,
+        default=180,
+        help="Kill the delegated CLI if it does not return within this many seconds",
+    )
+    parser.add_argument(
+        "--preview-lines",
+        type=int,
+        default=10,
+        help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
+    )
+    args = parser.parse_args()
+
+    if args.pure:
+        print(
+            f"[CONFIG ERROR: --pure is incompatible with the pinned opencode model "
+            f"{DEFAULT_OPENCODE_MODEL}.]",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        args.opencode_bin = ensure_binary(args.opencode_bin)
+    except FileNotFoundError:
+        print("[ERROR: opencode executable not found]", file=sys.stderr)
+        return 127
+    try:
+        args.paths = validate_existing_paths(args.paths)
+        args.question = resolve_text_input(
+            [args.question, args.question_text],
+            args.question_file,
+            direct_flag="--question",
+            file_flag="--question-file",
+        )
+    except (ValueError, OSError) as exc:
+        print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
+        return 2
+
+    cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
+
+    if args.inline_corpus:
+        corpus = read_corpus(args.paths)
+        prompt = _build_prompt(corpus, args.question, args.system)
+    else:
+        prompt = (
+            f"{args.system}\n\n"
+            "Use only the attached files.\n\n"
+            f"Question: {args.question}\n"
+        )
+        for path in args.paths:
+            cmd.extend(["--file", path])
+
+    try:
+        returncode, out, err, out_head_len, err_head_len = run_with_preview(
+            [*cmd, "--", prompt],
+            env_bundle=build_opencode_env("opencode"),
+            timeout_sec=args.timeout_sec,
+            preview_lines=args.preview_lines,
+            wait_banner=WAIT_BANNER,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"[TIMEOUT ERROR: opencode did not return within {args.timeout_sec} seconds.]",
+            file=sys.stderr,
+        )
+        return 124
+    except FileNotFoundError:
+        print("[ERROR: opencode executable not found]", file=sys.stderr)
+        return 127
+    except Exception as exc:
+        print(f"[ERROR: failed to execute opencode: {exc}]", file=sys.stderr)
+        return 1
+
+    if out[out_head_len:]:
+        print(out[out_head_len:].rstrip())
+    if err[err_head_len:]:
+        if returncode != 0 and looks_like_env_failure(err, ("wal_checkpoint",)):
+            print(
+                "[ENVIRONMENT ERROR: opencode failed due to local state/log/permission setup. "
+                "Retry this helper with escalated permissions.]",
+                file=sys.stderr,
+            )
+        print(err[err_head_len:].rstrip(), file=sys.stderr)
+
+    return returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

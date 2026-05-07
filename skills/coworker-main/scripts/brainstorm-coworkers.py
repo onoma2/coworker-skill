@@ -25,6 +25,7 @@ try:
         WAIT_BANNER,
         find_skill_root,
         format_result_section,
+        log_session,
         run_with_preview,
     )
 except ImportError:
@@ -34,6 +35,8 @@ except ImportError:
         return pathlib.Path(__file__).resolve().parents[2]
     def format_result_section(name: str, rc: int, out: str, err: str) -> str:
         return f"=== {name} ===\n[rc={rc}]\n{out}\n{err}"
+    def log_session(*args, **kwargs):
+        return "none"
     def run_with_preview(*args, **kwargs):
         raise ImportError("coworker_lib.py not found")
 
@@ -154,11 +157,26 @@ def main() -> int:
             name, rc, out, err = _worker(name, cmd)
             results[name] = (rc, out, err)
 
+    final_output = []
     for name in ["OPENCODE", "GOOSE", "OLLAMA", "GEMINI"]:
         if name in results:
             rc, out, err = results[name]
-            print(format_result_section(name, rc, out, err))
+            section = format_result_section(name, rc, out, err)
+            print(section)
             print()
+            final_output.append(section)
+
+    # Automatically log the session to .cowork/history/
+    log_session(
+        schema="brainstorm",
+        transcript="\n\n".join(final_output),
+        state={
+            "question": args.question,
+            "paths": args.paths,
+            "providers": args.providers,
+            "results": {name: {"rc": rc} for name, (rc, _, _) in results.items()}
+        }
+    )
 
     if any(rc != 0 for rc, _, _ in results.values()):
         return 1

@@ -72,21 +72,75 @@ def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
     return EnvBundle(env=env, base_dir=base)
 
 
+def find_project_root() -> pathlib.Path:
+    """Search upwards from CWD for the project root (.cowork or .git)."""
+    curr = pathlib.Path(os.getcwd()).resolve()
+    for parent in [curr] + list(curr.parents):
+        if (parent / ".cowork").exists() or (parent / ".git").exists():
+            return parent
+    return curr
+
+
+def find_skill_root() -> pathlib.Path:
+    """Search upwards from this file to find the root of the skill ecosystem."""
+    # Anchored to coworker-task/scripts/coworker_lib.py
+    return pathlib.Path(__file__).resolve().parents[2]
+
+
+def ensure_cowork_init() -> pathlib.Path:
+    """Ensure .cowork/ directory and default files exist in the project root."""
+    root = find_project_root()
+    cowork_dir = root / ".cowork"
+
+    # Only initialize if we are in a proper project (has .git or already has .cowork)
+    if not (root / ".git").exists() and not cowork_dir.exists():
+        return root
+
+    cowork_dir.mkdir(exist_ok=True)
+
+    config_path = cowork_dir / "config.json"
+    if not config_path.exists():
+        default_config = {
+            "models": {
+                "gemini": {"1": "gemini-2.5-pro", "2": "gemini-2.5-flash"},
+                "ollama": {"1": "deepseek-v4-flash:cloud", "2": "minimax-m2.7:cloud"},
+                "opencode": {"1": "opencode-go/deepseek-v4-flash"}
+            },
+            "roles": {
+                "ask-gemini": 2, "generate-gemini": 1,
+                "ask-ollama": 1, "generate-ollama": 2,
+                "ask-opencode": 1, "generate-opencode": 1
+            }
+        }
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump(default_config, f, indent=2)
+
+    agents_path = cowork_dir / "AGENTS.md"
+    if not agents_path.exists():
+        default_agents = (
+            "- You are a specialized COWORKER agent.\n"
+            "- Your goal is to be BRIEF and provide high-signal output.\n"
+        )
+        agents_path.write_text(default_agents, encoding="utf-8")
+
+    return root
+
+
 def get_coworker_guidelines() -> str:
     """Read the optional .cowork/AGENTS.md file and return it wrapped in XML tags."""
     try:
-        repo_root = pathlib.Path(__file__).resolve().parents[3]
-        agents_path = repo_root / ".cowork" / "AGENTS.md"
-        
+        root = ensure_cowork_init()
+        agents_path = root / ".cowork" / "AGENTS.md"
+
         if not agents_path.exists():
             return ""
-            
+
         with open(agents_path, "r", encoding="utf-8") as f:
             content = f.read().strip()
-            
+
         if not content:
             return ""
-            
+
         return f"<repository_guidelines>\n{content}\n</repository_guidelines>\n\n"
     except Exception:
         return ""
@@ -95,12 +149,12 @@ def get_coworker_guidelines() -> str:
 def get_model_for_role(role: str, provider: str, default: str) -> str:
     """Read the .cowork/config.json file to map a role to a specific model."""
     try:
-        repo_root = pathlib.Path(__file__).resolve().parents[3]
-        config_path = repo_root / ".cowork" / "config.json"
-        
+        root = ensure_cowork_init()
+        config_path = root / ".cowork" / "config.json"
+
         if not config_path.exists():
             return default
-            
+
         with open(config_path, "r", encoding="utf-8") as f:
             config = json.load(f)
             

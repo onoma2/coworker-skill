@@ -8,6 +8,12 @@ import os
 import pathlib
 import subprocess
 import sys
+
+# Bootstrap library path
+lib_dir = pathlib.Path(__file__).resolve().parent
+if str(lib_dir) not in sys.path:
+    sys.path.insert(0, str(lib_dir))
+
 from coworker_lib import (
     WAIT_BANNER,
     build_gemini_env,

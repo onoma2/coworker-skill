@@ -9,6 +9,7 @@ This is intended as a deterministic orchestration wrapper for brainstorm tasks:
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import re
 import selectors
@@ -18,16 +19,34 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-# Try to import strip_thought_blocks from coworker_lib if it exists in the repo root
+def _find_lib_dir() -> pathlib.Path:
+    """Find the directory containing coworker_lib.py globally or locally."""
+    # 1. Try local dev depth
+    local_path = pathlib.Path(__file__).resolve().parents[2] / "coworker-task" / "scripts"
+    if (local_path / "coworker_lib.py").exists():
+        return local_path
+    # 2. Try global sibling depth (scripts/ sibling to coworker-task/scripts/)
+    global_path = pathlib.Path(__file__).resolve().parents[2] / "coworker-task" / "scripts"
+    if (global_path / "coworker_lib.py").exists():
+        return global_path
+    # 3. Fallback to same directory
+    return pathlib.Path(__file__).resolve().parent
+
+# Bootstrap coworker_lib import
+lib_dir = _find_lib_dir()
+if str(lib_dir) not in sys.path:
+    sys.path.insert(0, str(lib_dir))
+
 try:
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "skills" / "coworker-task" / "scripts"))
-    from coworker_lib import strip_thought_blocks
+    from coworker_lib import strip_thought_blocks, find_skill_root
 except ImportError:
     def strip_thought_blocks(text: str) -> str:
         return text
+    def find_skill_root() -> pathlib.Path:
+        return pathlib.Path(__file__).resolve().parents[2]
 
 def _repo_root_from_script() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parents[3]
+    return find_skill_root()
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 WAIT_BANNER = "[wrapper] WAIT FOR ALL COWORKER RUNS TO FINISH. DO NOT SYNTHESIZE EARLY."
@@ -132,8 +151,8 @@ def main() -> int:
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=["opencode", "goose", "ollama"],
-        default=["opencode", "goose", "ollama"],
+        choices=["opencode", "goose", "ollama", "gemini"],
+        default=["opencode", "goose", "ollama", "gemini"],
         help="Which coworker providers to run",
     )
     parser.add_argument(
@@ -164,29 +183,39 @@ def main() -> int:
         default=10,
         help="Preview up to this many non-empty lines from each coworker before buffering the rest",
     )
+    
+    skill_root = find_skill_root()
+    task_scripts = skill_root / "coworker-task" / "scripts"
+
     parser.add_argument(
         "--opencode-helper",
-        default="skills/coworker-task/scripts/ask-opencode.py",
+        default=str(task_scripts / "ask-opencode.py"),
         help="Path to the opencode analysis helper, relative to repo root unless absolute",
     )
     parser.add_argument(
         "--goose-helper",
-        default="skills/coworker-task/scripts/ask-goose.py",
+        default=str(task_scripts / "ask-goose.py"),
         help="Path to the goose analysis helper, relative to repo root unless absolute",
     )
     parser.add_argument(
         "--ollama-helper",
-        default="skills/coworker-task/scripts/ask-ollama.py",
+        default=str(task_scripts / "ask-ollama.py"),
         help="Path to the ollama analysis helper, relative to repo root unless absolute",
+    )
+    parser.add_argument(
+        "--gemini-helper",
+        default=str(task_scripts / "ask-gemini.py"),
+        help="Path to the gemini analysis helper, relative to repo root unless absolute",
     )
     args = parser.parse_args()
 
-    repo_root = _repo_root_from_script()
+    repo_root = find_skill_root()
 
     helpers = {
         "opencode": pathlib.Path(args.opencode_helper),
         "goose": pathlib.Path(args.goose_helper),
         "ollama": pathlib.Path(args.ollama_helper),
+        "gemini": pathlib.Path(args.gemini_helper),
     }
 
     for name, path in helpers.items():
@@ -243,11 +272,27 @@ def main() -> int:
         ]
         commands["OLLAMA"] = cmd
 
+    if "gemini" in args.providers:
+        cmd = [
+            "python3",
+            str(helpers["gemini"]),
+            "--paths",
+            *args.paths,
+            "--question",
+            args.question,
+            "--timeout-sec",
+            str(args.timeout_sec),
+            "--preview-lines",
+            str(args.preview_lines),
+        ]
+        commands["GEMINI"] = cmd
+
     print_lock = threading.Lock()
     results = {}
 
     def _worker(name: str, cmd: list[str]) -> tuple[str, int, str, str]:
-        rc, out, err = _run(cmd, repo_root, name, args.preview_lines, args.timeout_sec, print_lock)
+        # helpers are invoked from repo_root context to keep them happy
+        rc, out, err = _run(cmd, pathlib.Path(os.getcwd()), name, args.preview_lines, args.timeout_sec, print_lock)
         return name, rc, out, err
 
     if len(commands) > 1 and args.max_parallel > 1:
@@ -261,7 +306,7 @@ def main() -> int:
             name, rc, out, err = _worker(name, cmd)
             results[name] = (rc, out, err)
 
-    for name in ["OPENCODE", "GOOSE", "OLLAMA"]:
+    for name in ["OPENCODE", "GOOSE", "OLLAMA", "GEMINI"]:
         if name in results:
             rc, out, err = results[name]
             print(_section(name, rc, out, err))

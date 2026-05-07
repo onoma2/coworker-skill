@@ -547,6 +547,38 @@ def format_result_section(name: str, rc: int, out: str, err: str) -> str:
     return "\n".join(parts)
 
 
+def write_atomic_turn(room_dir: pathlib.Path, agent_name: str, content: str, turn_number: int) -> pathlib.Path:
+    """Write a turn file atomically using a temp file and rename."""
+    filename = f"{turn_number:03d}_{agent_name}.md"
+    target_path = room_dir / filename
+    temp_path = room_dir / f"{filename}.tmp"
+    
+    # Wrap in turn metadata
+    wrapped_content = (
+        f"<!-- {filename} -->\n"
+        f"<turn seq='{turn_number:03d}' agent='{agent_name}' timestamp='{datetime.datetime.now().isoformat()}'>\n"
+        f"{content}\n"
+        f"</turn>\n"
+    )
+    
+    temp_path.write_text(wrapped_content, encoding="utf-8")
+    os.rename(temp_path, target_path)
+    return target_path
+
+
+def read_room_state(room_dir: pathlib.Path) -> str:
+    """Read all turn files in a room and return them as a formatted corpus."""
+    if not room_dir.exists():
+        return ""
+    
+    # Sort files by name to ensure turn order
+    turn_files = sorted([f for f in room_dir.glob("*.md") if not f.name.endswith(".tmp")])
+    if not turn_files:
+        return ""
+        
+    return read_corpus([str(f) for f in turn_files])
+
+
 def run_with_preview(
     cmd: list[str],
     env_bundle: EnvBundle | None,

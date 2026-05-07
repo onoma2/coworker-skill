@@ -21,15 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 def _find_lib_dir() -> pathlib.Path:
     """Find the directory containing coworker_lib.py globally or locally."""
-    # 1. Try local dev depth
-    local_path = pathlib.Path(__file__).resolve().parents[2] / "coworker-task" / "scripts"
-    if (local_path / "coworker_lib.py").exists():
-        return local_path
-    # 2. Try global sibling depth (scripts/ sibling to coworker-task/scripts/)
-    global_path = pathlib.Path(__file__).resolve().parents[2] / "coworker-task" / "scripts"
-    if (global_path / "coworker_lib.py").exists():
-        return global_path
-    # 3. Fallback to same directory
+    # Since they are in the same folder now
     return pathlib.Path(__file__).resolve().parent
 
 # Bootstrap coworker_lib import
@@ -43,6 +35,7 @@ except ImportError:
     def strip_thought_blocks(text: str) -> str:
         return text
     def find_skill_root() -> pathlib.Path:
+        # Fallback assumes we are in scripts/ subfolder of a skill
         return pathlib.Path(__file__).resolve().parents[2]
 
 def _repo_root_from_script() -> pathlib.Path:
@@ -185,26 +178,26 @@ def main() -> int:
     )
     
     skill_root = find_skill_root()
-    task_scripts = skill_root / "coworker-task" / "scripts"
+    main_scripts = skill_root / "coworker-main" / "scripts"
 
     parser.add_argument(
         "--opencode-helper",
-        default=str(task_scripts / "ask-opencode.py"),
+        default=str(main_scripts / "ask-opencode.py"),
         help="Path to the opencode analysis helper, relative to repo root unless absolute",
     )
     parser.add_argument(
         "--goose-helper",
-        default=str(task_scripts / "ask-goose.py"),
+        default=str(main_scripts / "ask-goose.py"),
         help="Path to the goose analysis helper, relative to repo root unless absolute",
     )
     parser.add_argument(
         "--ollama-helper",
-        default=str(task_scripts / "ask-ollama.py"),
+        default=str(main_scripts / "ask-ollama.py"),
         help="Path to the ollama analysis helper, relative to repo root unless absolute",
     )
     parser.add_argument(
         "--gemini-helper",
-        default=str(task_scripts / "ask-gemini.py"),
+        default=str(main_scripts / "ask-gemini.py"),
         help="Path to the gemini analysis helper, relative to repo root unless absolute",
     )
     args = parser.parse_args()

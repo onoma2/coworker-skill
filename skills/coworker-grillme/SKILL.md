@@ -56,7 +56,7 @@ This is not a replacement for the standard `grillme` workflow (direct user-inter
 2. Run the dual-coworker brainstorm script with a specific interrogation question:
 
 ```bash
-python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py \
+python3 ../coworker-main/scripts/brainstorm-coworkers.py \
   --paths <files...> \
   --question "Interrogate this plan/spec. Identify missing assumptions, decision branches, blocked downstream choices, and the smallest ordered set of clarifying questions needed to reach implementation readiness. Return prioritized questions with brief rationale." \
   [--dir <working-dir>]

@@ -11,7 +11,7 @@ Delegate bounded code or document tasks to `opencode run`, `goose run`, `ollama 
 
 ## Prerequisites
 - Python 3
-- Repo-local helper scripts in `skills/coworker-task/scripts/`
+- Sibling helper scripts in `../coworker-main/scripts/`
 - `opencode`, `goose`, `ollama`, or `gemini` CLI installed and configured
 
 ## Tool Choice
@@ -110,7 +110,7 @@ python3 skills/coworker-task/scripts/ask-goose.py --paths <files...> --question 
 6. For file generation with `opencode`, run:
 
 ```bash
-python3 skills/coworker-task/scripts/generate-opencode.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--dir <working-dir>]
+python3 ../coworker-main/scripts/generate-opencode.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--dir <working-dir>]
 ```
 
 7. For file generation with `goose`, run:

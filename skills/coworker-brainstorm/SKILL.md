@@ -11,8 +11,8 @@ Run both coworker analysis paths independently to generate competing technical d
 
 ## Prerequisites
 - Python 3
-- `skills/coworker-brainstorm/scripts/brainstorm-coworkers.py` exists
-- `coworker-task` helpers available (standard location or relative paths)
+- `../coworker-main/scripts/brainstorm-coworkers.py` exists
+- `coworker-main` helpers available (standard location or relative paths)
 
 ## When To Use
 - The user asks to brainstorm a new feature or structural change.
@@ -47,7 +47,7 @@ Run both coworker analysis paths independently to generate competing technical d
 3. **Run the Brainstorm Script**:
 
 ```bash
-python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py --paths <files...> --question "<structured adversarial question>" [--providers opencode goose ollama] [--max-parallel 2] [--timeout-sec 180]
+python3 ../coworker-main/scripts/brainstorm-coworkers.py --paths <files...> --question "<structured adversarial question>" [--providers opencode goose ollama] [--max-parallel 2] [--timeout-sec 180]
 ```
 
 4. **Wait for All Runs**: Ensure all agents reach a terminal state.

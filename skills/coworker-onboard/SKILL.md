@@ -42,7 +42,7 @@ To ensure the documentation is architecturally sound and maintainable:
 2. Choose a runner (`opencode` is preferred for narrative/exploration):
 
 ```bash
-python3 skills/coworker-task/scripts/ask-opencode.py \
+python3 ../coworker-main/scripts/ask-opencode.py \
   --paths <files...> \
   --question "Analyze these files and write an architecturally-focused guide. 1. Identify Component Boundaries. 2. Define Public Interfaces. 3. Trace Data Flow. 4. Explain Core Responsibility and manage Shared State. Use a professional, technical tone."
 ```

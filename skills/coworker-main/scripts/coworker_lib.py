@@ -83,7 +83,8 @@ def find_project_root() -> pathlib.Path:
 
 def find_skill_root() -> pathlib.Path:
     """Search upwards from this file to find the root of the skill ecosystem."""
-    # Anchored to coworker-task/scripts/coworker_lib.py
+    # Anchored to coworker-main/scripts/coworker_lib.py
+    # parents[0] is scripts/, parents[1] is coworker-main/, parents[2] is skills/
     return pathlib.Path(__file__).resolve().parents[2]
 
 

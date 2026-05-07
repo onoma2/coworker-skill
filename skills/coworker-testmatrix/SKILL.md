@@ -35,7 +35,7 @@ Generate a thorough matrix of test cases, boundary conditions, and error paths f
 2. Run the dual-coworker brainstorm script with a test-focused question:
 
 ```bash
-python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py \
+python3 ../coworker-main/scripts/brainstorm-coworkers.py \
   --paths <source-file> [<style-ref-file>] \
   --question "Identify all boundary conditions, error paths, and invariants for the code in <source-file>. For each case, draft a test case description and provide a Python/Pytest implementation matching the style in <style-ref-file> if provided."
 ```

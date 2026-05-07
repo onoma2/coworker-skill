@@ -52,7 +52,7 @@ Audits MUST be performed with a **skeptical stance**:
 2. Run the dual-coworker brainstorm script with a pattern-focused, adversarial prompt:
 
 ```bash
-python3 skills/coworker-brainstorm/scripts/brainstorm-coworkers.py \
+python3 ../coworker-main/scripts/brainstorm-coworkers.py \
   --paths <files...> \
   --question "Audit these files for <Type of Audit> with an ADVERSARIAL STANCE. 1. Locate working examples of this logic in the codebase for comparison. 2. Prioritize the ATTACK SURFACE (auth, data loss, race conditions, partial failure). 3. Identify specific issues with file and line references. 4. Explain impact and concrete recommendations. DO NOT invent files, lines, or code paths you cannot support from the context." \
   [--dir <working-dir>]

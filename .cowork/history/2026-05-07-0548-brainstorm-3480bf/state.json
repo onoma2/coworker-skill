@@ -1,0 +1,28 @@
+{
+  "id": "2026-05-07-0548-brainstorm-3480bf",
+  "timestamp": "2026-05-07T05:48:09.960818",
+  "schema": "brainstorm",
+  "config_hash": "3319d927",
+  "question": "Propose a technical design for a '.cowork/VISION.md' (or JSON/XML) manifest that tracks product intent and project health. Specifically, design a 'cowork-grill-me' building block that uses this vision file to compute Parity (matching the original goal), Drift (deviation from the plan), and Scope Creep metrics. How should these metrics be represented for both Human (markdown reports) and Coworker (machine-readable state) consumption? Adopt an ADVERSARIAL STANCE: How does the system detect when the 'vision' itself is being manipulated to justify creep? How to handle 'consensus-led' drift where all agents agree to move away from the original goal? Ground all claims in the existing coworker_lib and .cowork directory patterns.",
+  "paths": [
+    "skills/coworker-main/scripts/coworker_lib.py",
+    ".cowork/config.json",
+    ".cowork/AGENTS.md"
+  ],
+  "providers": [
+    "gemini",
+    "goose",
+    "ollama"
+  ],
+  "results": {
+    "GOOSE": {
+      "rc": 0
+    },
+    "OLLAMA": {
+      "rc": 0
+    },
+    "GEMINI": {
+      "rc": 0
+    }
+  }
+}

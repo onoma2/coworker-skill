@@ -1,0 +1,13 @@
+{
+  "id": "2026-05-07-0539-meeting-1ee66f",
+  "timestamp": "2026-05-07T05:39:17.979564",
+  "schema": "meeting",
+  "config_hash": "3319d927",
+  "topic": "Should we add a 'rollback' primitive to coworker_lib.py?",
+  "participants": [
+    "gemini",
+    "ollama"
+  ],
+  "total_turns": 5,
+  "room_path": "/Users/foronoma/Work/Code/coworker-skill/.cowork/rooms/20260507_053758_meeting_83415"
+}

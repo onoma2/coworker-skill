@@ -1,0 +1,27 @@
+{
+  "id": "2026-05-07-0527-brainstorm-253f82",
+  "timestamp": "2026-05-07T05:27:43.324246",
+  "schema": "brainstorm",
+  "config_hash": "3319d927",
+  "question": "Propose a technical design for 'coworker-iterate' (multi-turn feedback) and 'coworker-meeting' (multi-agent dialogue) using persistent files in '.cowork/'. Focus on a 'Shared Blackboard' pattern where agents read from and write to a specific directory (e.g., .cowork/room/). Address: 1. Turn-ordering via file naming (e.g. 001_agent_a.md), 2. Prompt injection of the 'room context' using current lib primitives, 3. Detecting convergence (no more changes) or deadlock (looping). Adopt an ADVERSARIAL STANCE: how does this fail with race conditions if two providers finish nearly simultaneously? How to handle 'state corruption' if a script is killed mid-write?",
+  "paths": [
+    "skills/coworker-main/scripts/coworker_lib.py",
+    "skills/coworker-main/scripts/coworker-vote.py"
+  ],
+  "providers": [
+    "gemini",
+    "goose",
+    "ollama"
+  ],
+  "results": {
+    "GOOSE": {
+      "rc": 0
+    },
+    "OLLAMA": {
+      "rc": 0
+    },
+    "GEMINI": {
+      "rc": 0
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "2026-05-07-0454-brainstorm-eb17d3",
+  "timestamp": "2026-05-07T04:54:22.333156",
+  "schema": "brainstorm",
+  "config_hash": "3319d927",
+  "question": "summarize",
+  "paths": [
+    "GEMINI.md"
+  ],
+  "providers": [
+    "gemini"
+  ],
+  "results": {
+    "GEMINI": {
+      "rc": 0
+    }
+  }
+}

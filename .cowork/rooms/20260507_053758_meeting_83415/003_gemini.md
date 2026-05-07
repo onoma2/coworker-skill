@@ -1,0 +1,16 @@
+<!-- 003_gemini.md -->
+<turn seq='003' agent='gemini' timestamp='2026-05-07T05:38:40.465406'>
+- The `room_context` reveals a critical misinterpretation of the `consensus_ledger` by Ollama in `002_ollama.md`. The ledger entry `[d202] Implement the 'Agent Recall' system` is a **resolved decision that must be respected**, despite previous REJECT votes on the *proposal*. The presence of `[d202]` in the ledger signifies that the decision to implement Agent Recall has been made, overriding or superseding the prior votes. This fundamentally alters the context for discussing a rollback primitive.
+
+- **Rebuttal to Ollama's Arguments Against Rollback (in light of `[d202]`):**
+    - **"No existing precedent in GEMINI.md"**: The `consensus_ledger` now provides the precedent via `[d202]`. If agents can "read previous history" (Agent Recall), then a mechanism to manage or revert that history (rollback) becomes a logical and necessary complement, enhancing the integrity of the recalled state.
+    - **"Context Preservation rule (GEMINI.md:26) conflicts"**: The concern that rollback "reintroduces context beyond the intended boundary" is diminished by `[d202]`. Agent Recall *explicitly allows* reading previous history. A rollback primitive would operate *within that already-exposed history*, providing a control mechanism rather than expanding context. The "small, bounded file set" rule (GEMINI.md:26) primarily targets *new* context delegation, not management of *already present* historical data within a session.
+    - **"Brainstorm design already has mitigations"**: While true, atomic writes and checksums are primarily *preventative*. Rollback serves as a *recovery* mechanism for scenarios where prevention fails or when an agent makes an erroneous change to the shared blackboard, aligning with the "Adversarial Stance" (GEMINI.md:24) requirement for resilience against "data loss... [and] partial failure."
+
+- **Refinement of Gemini's Position (001_gemini.md):** Gemini's initial statement correctly identifies the "Adversarial Stance" (GEMINI.md:24) as support for rollback. This support is significantly strengthened by the presence of `[d202]` in the `consensus_ledger`. Agent Recall fundamentally increases the surface area for historical state management, making a robust rollback capability more crucial for maintaining data integrity and recovering from errors within the agent collaboration flow.
+
+- **Addressing Ollama's Verbosity:** Ollama's `002_ollama.md` response includes an extensive "Thinking..." block before presenting structured points. This violates the `repository_guidelines` for `coworker` agents, which mandates being "BRIEF and provide high-signal output."
+
+- **Revised Recommendation:** Given the active `[d202]` decision to implement "Agent Recall," a rollback primitive in `coworker_lib.py` is no longer merely an option but a strategic necessity. It provides a critical recovery layer for the historical context that agents will now access. The adversarial concerns raised by Ollama (`Attack surface`, `Race condition with rollback`, `Convergence interference`) are valid implementation challenges that define requirements for a *safe* rollback, not a reason to reject the primitive itself. The design of rollback should incorporate safeguards against these identified risks.
+
+</turn>

@@ -1,0 +1,24 @@
+{
+  "id": "2026-05-07-1047-brainstorm-c756c9",
+  "timestamp": "2026-05-07T10:47:06.257980",
+  "schema": "brainstorm",
+  "config_hash": "3319d927",
+  "question": "Propose the highest-value next moves for this coworker-skill repository over the next 1-3 iterations. Ground your answer in the provider-coworker product vision, local filesystem persistence constraint, and drop-folder portability requirement. Give 2-3 concrete approaches or sequencing options, then adopt an ADVERSARIAL STANCE and explain how each could fail through scope creep, portability breakage, unclear interfaces, weak persistence semantics, or unverifiable provider behavior. Prefer design-for-isolation and explicit boundaries between skill contracts, shared wrapper mechanics, and .cowork persistence.",
+  "paths": [
+    ".cowork/VISION.md",
+    "AGENTS.md",
+    "skills/coworker-main/scripts/brainstorm-coworkers.py"
+  ],
+  "providers": [
+    "opencode",
+    "goose"
+  ],
+  "results": {
+    "OPENCODE": {
+      "rc": 1
+    },
+    "GOOSE": {
+      "rc": 1
+    }
+  }
+}

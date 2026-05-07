@@ -2,11 +2,26 @@
 
 This repository is dedicated to designing and implementing "coworker skills" that allow for calling independent providers as coworker agents (Opencode, Goose, Ollama, Gemini) from within a primary agent's context.
 
+## Core Architecture
+- **Engine (`coworker-main`)**: Centralized Python wrappers and shared library (`coworker_lib.py`).
+- **Persistence (`.cowork/`)**: 
+  - `history/`: Persistent session transcripts and structured state for agent recall.
+  - `consensus.jsonl`: Append-only ledger of resolved high-confidence decisions.
+  - `VISION.md`: Ground-truth manifest for project health and drift detection.
+- **Communication Schemas**:
+  - `ask / generate`: Standard discovery and creation patterns.
+  - `brainstorm`: Parallel multi-provider exploration.
+  - `vote`: Weighted consensus gathering with confidence scores.
+  - `iterate / meeting`: Multi-turn refinement and multi-agent dialogue.
+  - `vision-check`: Automated project health audit against `VISION.md`.
+  - `grillme`: Deep feature interrogation and question tree preparation.
+
 ## Repository Structure
+...
 
 - `skills/`: Contains the definition of each skill (as `SKILL.md`).
-- `skills/<skill-name>/scripts/`: Contains the wrapper scripts (Python) used by the skill to interact with external agents.
-- `AGENTS-coworker.md`: Contains the master copy of reusable instructions for other repositories that want to use these skills.
+- `skills/coworker-main/scripts/`: Contains the centralized wrapper scripts (Python) and shared library.
+- `AGENTS-coworker.md`: Contains the master copy of reusable instructions for other repositories.
 
 ## Development Guidelines
 

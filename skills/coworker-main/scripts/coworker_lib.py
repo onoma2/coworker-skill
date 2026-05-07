@@ -515,6 +515,21 @@ def extract_sentinel_block(text: str, begin: str, end: str) -> str | None:
     return None
 
 
+def parse_structured_tags(text: str, tag: str) -> str | None:
+    """Extract content from XML-style tags using regex."""
+    pattern = rf"<{tag}>(.*?)</{tag}>"
+    match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
+    return match.group(1).strip() if match else None
+
+
+def check_similarity(text1: str, text2: str) -> float:
+    """Calculate a simple similarity ratio between two strings."""
+    if not text1 or not text2:
+        return 0.0
+    import difflib
+    return difflib.SequenceMatcher(None, text1, text2).ratio()
+
+
 def format_result_section(name: str, rc: int, out: str, err: str) -> str:
     """Format the results of a coworker run into a structured text block."""
     status = "success" if rc == 0 else "failure"

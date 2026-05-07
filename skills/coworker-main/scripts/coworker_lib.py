@@ -148,26 +148,32 @@ def get_coworker_guidelines() -> str:
 
 
 def get_model_for_role(role: str, provider: str, default: str) -> str:
-    """Read the .cowork/config.json file to map a role to a specific model."""
+    """Read the .cowork/config.json file (project) or coworker-main/config.json (global) to map a role to a model."""
     try:
+        # 1. Check project-local config
         root = ensure_cowork_init()
-        config_path = root / ".cowork" / "config.json"
+        config_paths = [root / ".cowork" / "config.json"]
+        
+        # 2. Check global/skill fallback config
+        skill_root = find_skill_root()
+        config_paths.append(skill_root / "coworker-main" / "config.json")
 
-        if not config_path.exists():
-            return default
+        for config_path in config_paths:
+            if not config_path.exists():
+                continue
 
-        with open(config_path, "r", encoding="utf-8") as f:
-            config = json.load(f)
+            with open(config_path, "r", encoding="utf-8") as f:
+                config = json.load(f)
+                
+            roles = config.get("roles", {})
+            models = config.get("models", {})
             
-        roles = config.get("roles", {})
-        models = config.get("models", {})
-        
-        provider_models = models.get(provider, {})
-        
-        if role in roles:
-            model_key = str(roles[role])
-            if model_key in provider_models:
-                return provider_models[model_key]
+            provider_models = models.get(provider, {})
+            
+            if role in roles:
+                model_key = str(roles[role])
+                if model_key in provider_models:
+                    return provider_models[model_key]
                 
     except Exception:
         pass

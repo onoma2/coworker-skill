@@ -118,7 +118,8 @@ def main() -> int:
             print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
             return 1
 
-    prompt = _build_prompt(args.spec, context, args.target, args.system)
+    guidelines = get_coworker_guidelines()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines)
 
     env_bundle = build_ollama_env("ollama")
 

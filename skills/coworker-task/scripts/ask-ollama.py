@@ -7,16 +7,18 @@ import argparse
 import os
 import subprocess
 import sys
-
 from coworker_lib import (
     WAIT_BANNER,
     build_ollama_env,
     ensure_binary,
+    get_coworker_guidelines,
+    get_model_for_role,
     looks_like_env_failure,
     looks_like_ollama_failure,
     read_corpus,
     resolve_text_input,
     run_with_preview,
+    strip_thought_blocks,
     validate_existing_paths,
 )
 
@@ -29,9 +31,9 @@ DEFAULT_SYSTEM = (
 )
 
 
-def _build_prompt(corpus: str, question: str, system: str) -> str:
+def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{system}\n\n"
         "Use only the corpus below.\n\n"
         f"<corpus>\n{corpus}\n</corpus>\n\n"
         f"Question: {question}\n"
@@ -103,8 +105,9 @@ def main() -> int:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
 
+    guidelines = get_coworker_guidelines()
     corpus = read_corpus(args.paths)
-    prompt = _build_prompt(corpus, args.question, args.system)
+    prompt = _build_prompt(corpus, args.question, args.system, guidelines)
 
     env_bundle = build_ollama_env("ollama")
 

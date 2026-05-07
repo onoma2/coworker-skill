@@ -12,6 +12,7 @@ from coworker_lib import (
     WAIT_BANNER,
     build_gemini_env,
     ensure_binary,
+    get_coworker_guidelines,
     get_model_for_role,
     looks_like_env_failure,
     looks_like_gemini_failure,
@@ -33,9 +34,9 @@ DEFAULT_SYSTEM = (
 )
 
 
-def _build_prompt(corpus: str, question: str, system: str) -> str:
+def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{system}\n\n"
         "Use only the corpus below.\n\n"
         f"<corpus>\n{corpus}\n</corpus>\n\n"
         f"Question: {question}\n"

@@ -137,14 +137,15 @@ def main() -> int:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
 
+    guidelines = get_coworker_guidelines()
     cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
 
     if args.inline_corpus:
         corpus = read_corpus(args.paths)
-        prompt = _build_prompt(corpus, args.question, args.system)
+        prompt = _build_prompt(corpus, args.question, args.system, guidelines)
     else:
         prompt = (
-            f"{args.system}\n\n"
+            f"{guidelines}{args.system}\n\n"
             "Use only the attached files.\n\n"
             f"Question: {args.question}\n"
         )

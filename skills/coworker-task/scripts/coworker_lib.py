@@ -72,6 +72,26 @@ def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
     return EnvBundle(env=env, base_dir=base)
 
 
+def get_coworker_guidelines() -> str:
+    """Read the optional .cowork/AGENTS.md file and return it wrapped in XML tags."""
+    try:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        agents_path = repo_root / ".cowork" / "AGENTS.md"
+        
+        if not agents_path.exists():
+            return ""
+            
+        with open(agents_path, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+            
+        if not content:
+            return ""
+            
+        return f"<repository_guidelines>\n{content}\n</repository_guidelines>\n\n"
+    except Exception:
+        return ""
+
+
 def get_model_for_role(role: str, provider: str, default: str) -> str:
     """Read the .cowork/config.json file to map a role to a specific model."""
     try:

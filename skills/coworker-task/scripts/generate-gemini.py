@@ -8,12 +8,13 @@ import os
 import pathlib
 import subprocess
 import sys
-
 from coworker_lib import (
     WAIT_BANNER,
     build_gemini_env,
     ensure_binary,
     extract_sentinel_block,
+    get_coworker_guidelines,
+    get_model_for_role,
     looks_like_env_failure,
     looks_like_gemini_failure,
     read_reference,
@@ -32,9 +33,9 @@ DEFAULT_SYSTEM = (
 )
 
 
-def _build_prompt(spec: str, context: str, target: str, system: str) -> str:
+def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{system}\n\n"
         f"Target path: {target}\n"
         "Generate the complete, executable file contents for that target path.\n"
         "Do NOT output the literal string '# your raw code goes here'. Output the actual working code.\n"

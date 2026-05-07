@@ -135,7 +135,8 @@ def main() -> int:
             print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
             return 1
 
-    prompt = _build_prompt(args.spec, context, args.target, args.system)
+    guidelines = get_coworker_guidelines()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines)
 
     try:
         cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
@@ -215,3 +216,4 @@ content)} chars)", file=sys.stderr)
 
 if __name__ == "__main__":
     raise SystemExit(main())
+main())

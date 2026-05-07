@@ -77,8 +77,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_OLLAMA_MODEL", "minimax-m2.7:cloud"),
-        help="Ollama model to use (default: minimax-m2.7:cloud via env var)",
+        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("generate-ollama", "ollama", "minimax-m2.7:cloud")),
+        help="Ollama model to use (default: minimax-m2.7:cloud via env var or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",

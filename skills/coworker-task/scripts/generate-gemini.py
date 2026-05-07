@@ -79,8 +79,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_GEMINI_GENERATE_MODEL", "gemini-2.5-pro"),
-        help="Gemini model to use (default: gemini-2.5-pro via env var)",
+        default=os.environ.get("COWORKER_GEMINI_GENERATE_MODEL", get_model_for_role("generate-gemini", "gemini", "gemini-2.5-pro")),
+        help="Gemini model to use (default: gemini-2.5-pro via env var or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",

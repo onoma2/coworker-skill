@@ -22,10 +22,12 @@ from coworker_lib import (
     WAIT_BANNER,
     build_opencode_env,
     ensure_binary,
+    get_model_for_role,
     looks_like_env_failure,
     read_corpus,
     resolve_text_input,
     run_with_preview,
+    strip_thought_blocks,
     validate_existing_paths,
 )
 
@@ -34,10 +36,13 @@ DEFAULT_SYSTEM = (
     "You are a precise code/document analyst. Read only the provided corpus "
     "and answer the question concisely. Quote file paths and line numbers "
     "when relevant. Output structured bullets, not prose. Keep the answer "
-    "under 800 words. If the corpus is insufficient, say so explicitly."
+    "under 800 words. If the corpus is insufficient, say so explicitly. "
+    "NEVER begin with conversational filler like 'Here is the analysis'. "
+    "Start immediately with the first bullet point."
 )
 
-DEFAULT_OPENCODE_MODEL = "opencode-go/deepseek-v4-flash"
+import os
+DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("ask-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
 
 
 def _build_prompt(corpus: str, question: str, system: str) -> str:

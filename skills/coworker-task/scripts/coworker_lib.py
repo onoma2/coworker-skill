@@ -72,6 +72,34 @@ def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
     return EnvBundle(env=env, base_dir=base)
 
 
+def get_model_for_role(role: str, provider: str, default: str) -> str:
+    """Read the .cowork/config.json file to map a role to a specific model."""
+    try:
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        config_path = repo_root / ".cowork" / "config.json"
+        
+        if not config_path.exists():
+            return default
+            
+        with open(config_path, "r", encoding="utf-8") as f:
+            config = json.load(f)
+            
+        roles = config.get("roles", {})
+        models = config.get("models", {})
+        
+        provider_models = models.get(provider, {})
+        
+        if role in roles:
+            model_key = str(roles[role])
+            if model_key in provider_models:
+                return provider_models[model_key]
+                
+    except Exception:
+        pass
+        
+    return default
+
+
 def looks_like_env_failure(stderr: str, extra_needles: Iterable[str] = ()) -> bool:
     hay = stderr.lower()
     needles = (

@@ -13,6 +13,7 @@ from coworker_lib import (
     build_opencode_env,
     ensure_binary,
     extract_sentinel_block,
+    get_model_for_role,
     looks_like_env_failure,
     read_reference,
     resolve_text_input,
@@ -25,10 +26,12 @@ DEFAULT_SYSTEM = (
     "Generate clean, idiomatic code matching the style of any reference "
     "provided. No explanations and no markdown fences. Output only the file "
     "contents. If the request is underspecified, make the smallest reasonable "
-    "implementation."
+    "implementation. NEVER include explanations, apologies, or conversational "
+    "filler before or after the sentinel block."
 )
 
-DEFAULT_OPENCODE_MODEL = "opencode-go/deepseek-v4-flash"
+import os
+DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("generate-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
 
 
 def _build_prompt(spec: str, context: str, target: str, system: str) -> str:

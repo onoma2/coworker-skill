@@ -12,6 +12,7 @@ from coworker_lib import (
     WAIT_BANNER,
     build_gemini_env,
     ensure_binary,
+    get_model_for_role,
     looks_like_env_failure,
     looks_like_gemini_failure,
     read_corpus,
@@ -72,8 +73,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_GEMINI_ASK_MODEL", "gemini-2.5-flash"),
-        help="Gemini model to use (default: gemini-2.5-flash via env var)",
+        default=os.environ.get("COWORKER_GEMINI_ASK_MODEL", get_model_for_role("ask-gemini", "gemini", "gemini-2.5-flash")),
+        help="Gemini model to use (default: gemini-2.5-flash via env var or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",

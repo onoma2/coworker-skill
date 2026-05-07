@@ -69,8 +69,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_OLLAMA_MODEL", "deepseek-v4-flash:cloud"),
-        help="Ollama model to use (default: deepseek-v4-flash:cloud via env var)",
+        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("ask-ollama", "ollama", "deepseek-v4-flash:cloud")),
+        help="Ollama model to use (default: deepseek-v4-flash:cloud via env var or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",

@@ -2,7 +2,7 @@
 """Run multiple coworker analysis helpers and print a combined bundle.
 
 This is intended as a deterministic orchestration wrapper for brainstorm tasks:
-1. run selected coworker analysis (opencode, goose, ollama)
+1. run selected coworker analysis (opencode, goose, ollama, gemini)
 2. print outputs in a stable format for local review
 """
 
@@ -11,129 +11,31 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
-import re
-import selectors
-import subprocess
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
-def _find_lib_dir() -> pathlib.Path:
-    """Find the directory containing coworker_lib.py globally or locally."""
-    # Since they are in the same folder now
-    return pathlib.Path(__file__).resolve().parent
-
 # Bootstrap coworker_lib import
-lib_dir = _find_lib_dir()
+lib_dir = pathlib.Path(__file__).resolve().parent
 if str(lib_dir) not in sys.path:
     sys.path.insert(0, str(lib_dir))
 
 try:
-    from coworker_lib import strip_thought_blocks, find_skill_root
-except ImportError:
-    def strip_thought_blocks(text: str) -> str:
-        return text
-    def find_skill_root() -> pathlib.Path:
-        # Fallback assumes we are in scripts/ subfolder of a skill
-        return pathlib.Path(__file__).resolve().parents[2]
-
-def _repo_root_from_script() -> pathlib.Path:
-    return find_skill_root()
-
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-WAIT_BANNER = "[wrapper] WAIT FOR ALL COWORKER RUNS TO FINISH. DO NOT SYNTHESIZE EARLY."
-WAIT_REMINDER_SEC = 20
-
-def _visible_text(text: str) -> str:
-    return _ANSI_RE.sub("", text).strip()
-
-def _run(
-    cmd: list[str], cwd: pathlib.Path, name: str, preview_lines: int, timeout_sec: int, print_lock: threading.Lock
-) -> tuple[int, str, str]:
-    with print_lock:
-        print(WAIT_BANNER, file=sys.stderr)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+    from coworker_lib import (
+        WAIT_BANNER,
+        find_skill_root,
+        format_result_section,
+        run_with_preview,
     )
-    start = time.monotonic()
-    selector = selectors.DefaultSelector()
-    if proc.stdout is not None:
-        selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
-    if proc.stderr is not None:
-        selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
-
-    out_head: list[str] = []
-    err_head: list[str] = []
-    shown_lines = 0
-    last_reminder = start
-    while selector.get_map() and shown_lines < preview_lines:
-        remaining = timeout_sec - (time.monotonic() - start)
-        if remaining <= 0:
-            proc.kill()
-            out_rest, err_rest = proc.communicate()
-            err_timeout = (
-                f"[TIMEOUT ERROR: {name} did not return within {timeout_sec} seconds.]\n"
-            )
-            return 124, "".join(out_head) + out_rest, "".join(err_head) + err_rest + err_timeout
-        now = time.monotonic()
-        if now - last_reminder >= WAIT_REMINDER_SEC:
-            with print_lock:
-                print(WAIT_BANNER, file=sys.stderr)
-            last_reminder = now
-        events = selector.select(timeout=min(5, remaining))
-        if not events:
-            break
-        for key, _ in events:
-            line = key.fileobj.readline()
-            if line == "":
-                selector.unregister(key.fileobj)
-                continue
-            visible = _visible_text(line)
-            if visible:
-                with print_lock:
-                    print(f"[preview {name} {key.data}] {visible}", file=sys.stderr)
-                shown_lines += 1
-            if key.data == "stdout":
-                out_head.append(line)
-            else:
-                err_head.append(line)
-
-    while True:
-        remaining = timeout_sec - (time.monotonic() - start)
-        if remaining <= 0:
-            proc.kill()
-            out_rest, err_rest = proc.communicate()
-            err_timeout = (
-                f"[TIMEOUT ERROR: {name} did not return within {timeout_sec} seconds.]\n"
-            )
-            return 124, "".join(out_head) + out_rest, "".join(err_head) + err_rest + err_timeout
-        try:
-            out_rest, err_rest = proc.communicate(timeout=min(WAIT_REMINDER_SEC, remaining))
-            break
-        except subprocess.TimeoutExpired:
-            with print_lock:
-                print("[wrapper] still waiting...", file=sys.stderr)
-    return proc.returncode, "".join(out_head) + out_rest, "".join(err_head) + err_rest
-
-def _section(name: str, rc: int, out: str, err: str) -> str:
-    status = "success" if rc == 0 else "failure"
-    parts = [f"=== {name} ===", f"[status={status} exit_code={rc}]"]
-    
-    out_clean = strip_thought_blocks(out) if 'strip_thought_blocks' in globals() else out
-    if out_clean.strip():
-        parts.append(out_clean.rstrip())
-    else:
-        parts.append("[no stdout]")
-        
-    if rc != 0 and err.strip():
-        parts.append(f"--- {name} STDERR ---")
-        parts.append(err.rstrip())
-    return "\n".join(parts)
+except ImportError:
+    # Minimal fallbacks for robustness if lib is missing
+    WAIT_BANNER = "[wrapper] WAIT FOR WRAPPER TO FINISH."
+    def find_skill_root() -> pathlib.Path:
+        return pathlib.Path(__file__).resolve().parents[2]
+    def format_result_section(name: str, rc: int, out: str, err: str) -> str:
+        return f"=== {name} ===\n[rc={rc}]\n{out}\n{err}"
+    def run_with_preview(*args, **kwargs):
+        raise ImportError("coworker_lib.py not found")
 
 def main() -> int:
     parser = argparse.ArgumentParser(
@@ -183,26 +85,24 @@ def main() -> int:
     parser.add_argument(
         "--opencode-helper",
         default=str(main_scripts / "ask-opencode.py"),
-        help="Path to the opencode analysis helper, relative to repo root unless absolute",
+        help="Path to the opencode analysis helper",
     )
     parser.add_argument(
         "--goose-helper",
         default=str(main_scripts / "ask-goose.py"),
-        help="Path to the goose analysis helper, relative to repo root unless absolute",
+        help="Path to the goose analysis helper",
     )
     parser.add_argument(
         "--ollama-helper",
         default=str(main_scripts / "ask-ollama.py"),
-        help="Path to the ollama analysis helper, relative to repo root unless absolute",
+        help="Path to the ollama analysis helper",
     )
     parser.add_argument(
         "--gemini-helper",
         default=str(main_scripts / "ask-gemini.py"),
-        help="Path to the gemini analysis helper, relative to repo root unless absolute",
+        help="Path to the gemini analysis helper",
     )
     args = parser.parse_args()
-
-    repo_root = find_skill_root()
 
     helpers = {
         "opencode": pathlib.Path(args.opencode_helper),
@@ -211,81 +111,36 @@ def main() -> int:
         "gemini": pathlib.Path(args.gemini_helper),
     }
 
-    for name, path in helpers.items():
-        if not path.is_absolute():
-            helpers[name] = repo_root / path
-
     commands = {}
     if "opencode" in args.providers:
-        cmd = [
-            "python3",
-            str(helpers["opencode"]),
-            "--paths",
-            *args.paths,
-            "--question",
-            args.question,
-            "--dir",
-            args.dir,
-            "--timeout-sec",
-            str(args.timeout_sec),
-            "--preview-lines",
-            str(args.preview_lines),
-        ]
-        if args.pure:
-            cmd.append("--pure")
+        cmd = ["python3", str(helpers["opencode"]), "--paths", *args.paths, "--question", args.question, "--dir", args.dir, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        if args.pure: cmd.append("--pure")
         commands["OPENCODE"] = cmd
 
     if "goose" in args.providers:
-        cmd = [
-            "python3",
-            str(helpers["goose"]),
-            "--paths",
-            *args.paths,
-            "--question",
-            args.question,
-            "--timeout-sec",
-            str(args.timeout_sec),
-            "--preview-lines",
-            str(args.preview_lines),
-        ]
-        commands["GOOSE"] = cmd
+        commands["GOOSE"] = ["python3", str(helpers["goose"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
 
     if "ollama" in args.providers:
-        cmd = [
-            "python3",
-            str(helpers["ollama"]),
-            "--paths",
-            *args.paths,
-            "--question",
-            args.question,
-            "--timeout-sec",
-            str(args.timeout_sec),
-            "--preview-lines",
-            str(args.preview_lines),
-        ]
-        commands["OLLAMA"] = cmd
+        commands["OLLAMA"] = ["python3", str(helpers["ollama"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
 
     if "gemini" in args.providers:
-        cmd = [
-            "python3",
-            str(helpers["gemini"]),
-            "--paths",
-            *args.paths,
-            "--question",
-            args.question,
-            "--timeout-sec",
-            str(args.timeout_sec),
-            "--preview-lines",
-            str(args.preview_lines),
-        ]
-        commands["GEMINI"] = cmd
+        commands["GEMINI"] = ["python3", str(helpers["gemini"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
 
     print_lock = threading.Lock()
     results = {}
 
     def _worker(name: str, cmd: list[str]) -> tuple[str, int, str, str]:
-        # helpers are invoked from repo_root context to keep them happy
-        rc, out, err = _run(cmd, pathlib.Path(os.getcwd()), name, args.preview_lines, args.timeout_sec, print_lock)
+        rc, out, err, _, _ = run_with_preview(
+            cmd, 
+            env_bundle=None, 
+            timeout_sec=args.timeout_sec, 
+            preview_lines=args.preview_lines,
+            cwd=os.getcwd(),
+            print_lock=print_lock,
+            stdout_preview_label=f"[preview {name} stdout] ",
+            stderr_preview_label=f"[preview {name} stderr] ",
+            wait_banner=WAIT_BANNER
+        )
         return name, rc, out, err
 
     if len(commands) > 1 and args.max_parallel > 1:
@@ -302,7 +157,7 @@ def main() -> int:
     for name in ["OPENCODE", "GOOSE", "OLLAMA", "GEMINI"]:
         if name in results:
             rc, out, err = results[name]
-            print(_section(name, rc, out, err))
+            print(format_result_section(name, rc, out, err))
             print()
 
     if any(rc != 0 for rc, _, _ in results.values()):

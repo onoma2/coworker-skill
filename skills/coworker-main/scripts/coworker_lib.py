@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from typing import Iterable
@@ -19,6 +21,13 @@ WAIT_BANNER = (
     "DO NOT CONTINUE LOCAL ANALYSIS OR IMPLEMENTATION."
 )
 WAIT_REMINDER_SEC = 20
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+def visible_text(text: str) -> str:
+    """Strip ANSI escape sequences and whitespace."""
+    return _ANSI_RE.sub("", text).strip()
 
 
 @dataclass
@@ -345,23 +354,49 @@ def extract_sentinel_block(text: str, begin: str, end: str) -> str | None:
     return None
 
 
+def format_result_section(name: str, rc: int, out: str, err: str) -> str:
+    """Format the results of a coworker run into a structured text block."""
+    status = "success" if rc == 0 else "failure"
+    parts = [f"=== {name} ===", f"[status={status} exit_code={rc}]"]
+    
+    out_clean = strip_thought_blocks(out)
+    if out_clean.strip():
+        parts.append(out_clean.rstrip())
+    else:
+        parts.append("[no stdout]")
+        
+    if rc != 0 and err.strip():
+        parts.append(f"--- {name} STDERR ---")
+        parts.append(err.rstrip())
+    return "\n".join(parts)
+
+
 def run_with_preview(
     cmd: list[str],
-    env_bundle: EnvBundle,
+    env_bundle: EnvBundle | None,
     timeout_sec: int,
     preview_lines: int,
     *,
+    cwd: str | pathlib.Path | None = None,
+    print_lock: threading.Lock | None = None,
     wait_banner: str = WAIT_BANNER,
     stdout_preview_label: str | None = None,
     stderr_preview_label: str | None = None,
 ) -> tuple[int, str, str, int, int]:
-    print(wait_banner, file=sys.stderr)
+    """Execute a command, stream a limited preview to stderr/stdout, and buffer the rest."""
+    if print_lock:
+        with print_lock:
+            print(wait_banner, file=sys.stderr)
+    else:
+        print(wait_banner, file=sys.stderr)
+
     proc = subprocess.Popen(
         cmd,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=env_bundle.env,
+        env=env_bundle.env if env_bundle else os.environ.copy(),
+        cwd=str(cwd) if cwd else None,
     )
     previous_handlers: dict[int, object] = {}
 
@@ -393,12 +428,16 @@ def run_with_preview(
                 raise subprocess.TimeoutExpired(cmd, timeout_sec)
             now = time.monotonic()
             if now - last_reminder >= WAIT_REMINDER_SEC:
-                print("[wrapper] still waiting...", file=sys.stderr)
+                msg = "[wrapper] still waiting..."
+                if print_lock:
+                    with print_lock:
+                        print(msg, file=sys.stderr)
+                else:
+                    print(msg, file=sys.stderr)
                 last_reminder = now
-            events = selector.select(timeout=remaining)
+            events = selector.select(timeout=min(5, remaining))
             if not events:
-                _kill_child(proc)
-                raise subprocess.TimeoutExpired(cmd, timeout_sec)
+                break
             for key, _ in events:
                 line = key.fileobj.readline()
                 if line == "":
@@ -415,20 +454,34 @@ def run_with_preview(
                     out_head.append(line)
                     stripped_line = line.strip()
                     if stripped_line and not in_think_block and not stripped_line.startswith("import "):
-                        if stdout_preview_label is None:
-                            print(line, end="")
-                        else:
-                            print(f"{stdout_preview_label}{line.rstrip()}", file=sys.stderr)
-                        shown_lines += 1
+                        label = stdout_preview_label or ""
+                        visible = visible_text(line)
+                        if visible:
+                            if print_lock:
+                                with print_lock:
+                                    print(f"{label}{visible}", file=sys.stderr)
+                            else:
+                                if stdout_preview_label is None:
+                                    print(line, end="")
+                                else:
+                                    print(f"{label}{visible}", file=sys.stderr)
+                            shown_lines += 1
                 else:
                     err_head.append(line)
                     stripped_line = line.strip()
                     if stripped_line:
-                        if stderr_preview_label is None:
-                            print(line, end="", file=sys.stderr)
-                        else:
-                            print(f"{stderr_preview_label}{line.rstrip()}", file=sys.stderr)
-                        shown_lines += 1
+                        label = stderr_preview_label or ""
+                        visible = visible_text(line)
+                        if visible:
+                            if print_lock:
+                                with print_lock:
+                                    print(f"{label}{visible}", file=sys.stderr)
+                            else:
+                                if stderr_preview_label is None:
+                                    print(line, end="", file=sys.stderr)
+                                else:
+                                    print(f"{label}{visible}", file=sys.stderr)
+                            shown_lines += 1
 
         while True:
             wait_chunk = min(
@@ -442,7 +495,12 @@ def run_with_preview(
                 out_rest, err_rest = proc.communicate(timeout=wait_chunk)
                 break
             except subprocess.TimeoutExpired:
-                print("[wrapper] still waiting...", file=sys.stderr)
+                msg = "[wrapper] still waiting..."
+                if print_lock:
+                    with print_lock:
+                        print(msg, file=sys.stderr)
+                else:
+                    print(msg, file=sys.stderr)
 
         out_prefix = "".join(out_head)
         err_prefix = "".join(err_head)
@@ -453,4 +511,5 @@ def run_with_preview(
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
-        shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+        if env_bundle:
+            shutil.rmtree(env_bundle.base_dir, ignore_errors=True)

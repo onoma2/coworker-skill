@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import subprocess
 import sys
@@ -18,7 +19,10 @@ from coworker_lib import (
     build_opencode_env,
     ensure_binary,
     extract_sentinel_block,
+    get_consensus_summary,
+    get_coworker_guidelines,
     get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
     read_reference,
     resolve_text_input,
@@ -35,13 +39,12 @@ DEFAULT_SYSTEM = (
     "filler before or after the sentinel block."
 )
 
-import os
 DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("generate-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
 
 
-def _build_prompt(spec: str, context: str, target: str, system: str) -> str:
+def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{memory}{system}\n\n"
         f"Target path: {target}\n"
         "Generate the file contents for that target path.\n"
         "Do not call tools. Do not write files yourself.\n"
@@ -58,8 +61,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Ask opencode to generate one file. "
-            "Exit codes: 0 success, 1 runtime failure, 2 config error, "
-            "124 timeout, 127 missing executable."
+            "Exit codes: 0 success, 1 runtime/provider failure, 124 timeout, "
+            "127 missing executable."
         )
     )
     parser.add_argument("--spec", help="What to write")
@@ -75,11 +78,6 @@ def main() -> int:
     parser.add_argument("--context", help="Optional reference file for style/imports")
     parser.add_argument("--target", required=True, help="Output file path")
     parser.add_argument(
-        "--dir",
-        default=".",
-        help="Directory to run opencode in",
-    )
-    parser.add_argument(
         "--system",
         default=DEFAULT_SYSTEM,
         help="Override the default generation instructions",
@@ -90,9 +88,9 @@ def main() -> int:
         help="Path to the opencode executable",
     )
     parser.add_argument(
-        "--pure",
-        action="store_true",
-        help="Run opencode with --pure",
+        "--dir",
+        default=".",
+        help="Working directory to pass through to opencode",
     )
     parser.add_argument(
         "--timeout-sec",
@@ -107,14 +105,6 @@ def main() -> int:
         help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
     )
     args = parser.parse_args()
-
-    if args.pure:
-        print(
-            f"[CONFIG ERROR: --pure is incompatible with the pinned opencode model "
-            f"{DEFAULT_OPENCODE_MODEL}.]",
-            file=sys.stderr,
-        )
-        return 2
 
     try:
         args.opencode_bin = ensure_binary(args.opencode_bin)
@@ -141,14 +131,16 @@ def main() -> int:
             return 1
 
     guidelines = get_coworker_guidelines()
-    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines)
+    memory = get_consensus_summary() + get_recent_history()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines, memory)
 
     try:
         cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
         if args.context:
             cmd.extend(["--file", args.context])
+
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
-            [*cmd, "--", prompt],
+            cmd,
             env_bundle=build_opencode_env("opencode"),
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
@@ -173,7 +165,7 @@ def main() -> int:
         if out[out_head_len:]:
             print(out[out_head_len:].rstrip())
         if err[err_head_len:]:
-            if looks_like_env_failure(err, ("wal_checkpoint",)):
+            if looks_like_env_failure(err):
                 print(
                     "[ENVIRONMENT ERROR: opencode failed due to local state/log/permission setup. "
                     "Retry this helper with escalated permissions.]",
@@ -182,24 +174,27 @@ def main() -> int:
             print(err[err_head_len:].rstrip(), file=sys.stderr)
         return returncode
 
-    content = extract_sentinel_block(
-        out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>"
-    )
+    content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")
     if content is None:
-        print(
-            "[ERROR: opencode did not return a sentinel-wrapped content block.]",
-            file=sys.stderr,
-        )
-        if out[out_head_len:]:
-            print(out[out_head_len:].rstrip())
-        if err[err_head_len:]:
-            print(err[err_head_len:].rstrip(), file=sys.stderr)
-        return 1
+        # Fallback: try standard markdown fences if sentinel fails
+        content = strip_fences(out)
+        if not content.strip():
+             print(
+                "[ERROR: opencode did not return a sentinel-wrapped content block and fallback failed.]",
+                file=sys.stderr,
+            )
+             if out[out_head_len:]:
+                 print(out[out_head_len:].rstrip())
+             if err[err_head_len:]:
+                 print(err[err_head_len:].rstrip(), file=sys.stderr)
+             return 1
+        else:
+            print("[WARNING: opencode missed sentinel block. Used fallback markdown strip.]", file=sys.stderr)
 
     if not content or not content.strip():
         print("[ERROR: opencode returned empty output]", file=sys.stderr)
-        if err:
-            print(err.rstrip(), file=sys.stderr)
+        if err[err_head_len:]:
+            print(err[err_head_len:].rstrip(), file=sys.stderr)
         return 1
 
     content = strip_fences(content)
@@ -213,12 +208,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-content)} chars)", file=sys.stderr)
-    if err[err_head_len:]:
-        print(err[err_head_len:].rstrip(), file=sys.stderr)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-main())

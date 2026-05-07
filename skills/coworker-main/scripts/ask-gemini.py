@@ -18,8 +18,10 @@ from coworker_lib import (
     WAIT_BANNER,
     build_gemini_env,
     ensure_binary,
+    get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
     looks_like_gemini_failure,
     read_corpus,
@@ -40,9 +42,9 @@ DEFAULT_SYSTEM = (
 )
 
 
-def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "") -> str:
+def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
-        f"{guidelines}{system}\n\n"
+        f"{guidelines}{memory}{system}\n\n"
         "Use only the corpus below.\n\n"
         f"<corpus>\n{corpus}\n</corpus>\n\n"
         f"Question: {question}\n"
@@ -114,8 +116,10 @@ def main() -> int:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
 
+    guidelines = get_coworker_guidelines()
+    memory = get_consensus_summary() + get_recent_history()
     corpus = read_corpus(args.paths)
-    prompt = _build_prompt(corpus, args.question, args.system)
+    prompt = _build_prompt(corpus, args.question, args.system, guidelines, memory)
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(

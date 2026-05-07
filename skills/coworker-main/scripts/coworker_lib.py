@@ -209,6 +209,94 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         f.write(json.dumps(entry) + "\n")
 
 
+def get_recent_history(limit: int = 3, schema: str | None = None) -> str:
+    """Read the latest session transcripts for recall."""
+    try:
+        root = find_project_root()
+        history_dir = root / ".cowork" / "history"
+        if not history_dir.exists():
+            return ""
+
+        sessions = sorted(
+            [d for d in history_dir.iterdir() if d.is_dir()],
+            key=lambda d: d.name,
+            reverse=True
+        )
+
+        blocks = []
+        count = 0
+        for session_dir in sessions:
+            if count >= limit:
+                break
+                
+            state_path = session_dir / "state.json"
+            transcript_path = session_dir / "transcript.md"
+            
+            if not state_path.exists() or not transcript_path.exists():
+                continue
+                
+            with open(state_path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            
+            if schema and state.get("schema") != schema:
+                continue
+
+            content = transcript_path.read_text(encoding="utf-8")
+            # Strip thought blocks to save context space
+            content = strip_thought_blocks(content)
+            
+            blocks.append(
+                f"<previous_session id='{state.get('id')}' schema='{state.get('schema')}'>\n"
+                f"{content.strip()}\n"
+                f"</previous_session>"
+            )
+            count += 1
+
+        if not blocks:
+            return ""
+            
+        return f"<recent_history>\n" + "\n\n".join(blocks) + "\n</recent_history>\n\n"
+    except Exception:
+        return ""
+
+
+def get_consensus_summary(limit: int = 10) -> str:
+    """Read the latest resolved decisions from the consensus ledger."""
+    try:
+        root = find_project_root()
+        consensus_path = root / ".cowork" / "consensus.jsonl"
+        if not consensus_path.exists():
+            return ""
+
+        lines = consensus_path.read_text(encoding="utf-8").strip().splitlines()
+        if not lines:
+            return ""
+
+        # Take the most recent N decisions
+        recent_lines = lines[-limit:]
+        decisions = []
+        for line in recent_lines:
+            try:
+                data = json.loads(line)
+                decisions.append(
+                    f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
+                )
+            except Exception:
+                continue
+
+        if not decisions:
+            return ""
+            
+        return (
+            "<consensus_ledger>\n"
+            "The following decisions have been previously resolved and must be respected:\n"
+            + "\n".join(decisions) +
+            "\n</consensus_ledger>\n\n"
+        )
+    except Exception:
+        return ""
+
+
 def get_coworker_guidelines() -> str:
     """Read the optional .cowork/AGENTS.md file and return it wrapped in XML tags."""
     try:

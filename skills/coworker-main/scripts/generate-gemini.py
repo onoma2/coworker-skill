@@ -19,8 +19,10 @@ from coworker_lib import (
     build_gemini_env,
     ensure_binary,
     extract_sentinel_block,
+    get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
     looks_like_gemini_failure,
     read_reference,
@@ -39,9 +41,9 @@ DEFAULT_SYSTEM = (
 )
 
 
-def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "") -> str:
+def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
-        f"{guidelines}{system}\n\n"
+        f"{guidelines}{memory}{system}\n\n"
         f"Target path: {target}\n"
         "Generate the complete, executable file contents for that target path.\n"
         "Do NOT output the literal string '# your raw code goes here'. Output the actual working code.\n"
@@ -127,7 +129,9 @@ def main() -> int:
             print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
             return 1
 
-    prompt = _build_prompt(args.spec, context, args.target, args.system)
+    guidelines = get_coworker_guidelines()
+    memory = get_consensus_summary() + get_recent_history()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines, memory)
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(

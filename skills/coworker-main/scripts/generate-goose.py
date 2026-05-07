@@ -18,8 +18,11 @@ from coworker_lib import (
     build_goose_env,
     ensure_binary,
     extract_sentinel_block,
+    get_consensus_summary,
+    get_coworker_guidelines,
+    get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
-    looks_like_provider_failure,
     read_reference,
     resolve_text_input,
     run_with_preview,
@@ -31,18 +34,20 @@ DEFAULT_SYSTEM = (
     "Generate clean, idiomatic code matching the style of any reference "
     "provided. No explanations and no markdown fences. Output only the file "
     "contents. If the request is underspecified, make the smallest reasonable "
-    "implementation."
+    "implementation. NEVER include explanations, apologies, or conversational "
+    "filler before or after the sentinel block."
 )
 
 
-def _build_prompt(spec: str, context: str, target: str) -> str:
+def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
+        f"{guidelines}{memory}{system}\n\n"
         f"Target path: {target}\n"
-        "Generate the file contents for that target path.\n"
-        "Do not call tools. Do not write files yourself.\n"
-        "Return exactly one block in this format:\n"
+        "Generate the complete, executable file contents for that target path.\n"
+        "Do NOT output the literal string '# your raw code goes here'. Output the actual working code.\n"
+        "You MUST return the raw code wrapped inside exactly one sentinel block like this:\n"
         "<<<FILE_CONTENT_BEGIN>>>\n"
-        "<file contents here>\n"
+        "(actual generated code)\n"
         "<<<FILE_CONTENT_END>>>\n\n"
         f"{context}"
         f"Write: {spec}\n"
@@ -117,7 +122,9 @@ def main() -> int:
             print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
             return 1
 
-    prompt = _build_prompt(args.spec, context, args.target)
+    guidelines = get_coworker_guidelines()
+    memory = get_consensus_summary() + get_recent_history()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines, memory)
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
@@ -135,8 +142,6 @@ def main() -> int:
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
             wait_banner=WAIT_BANNER,
-            stdout_preview_label="[preview stdout] ",
-            stderr_preview_label="[preview stderr] ",
         )
     except subprocess.TimeoutExpired:
         print(
@@ -164,29 +169,27 @@ def main() -> int:
             print(err[err_head_len:].rstrip(), file=sys.stderr)
         return returncode
 
-    if looks_like_provider_failure(out, err):
-        if out[out_head_len:]:
-            print(out[out_head_len:].rstrip())
-        if err[err_head_len:]:
-            print(err[err_head_len:].rstrip(), file=sys.stderr)
-        return 1
-
     content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")
     if content is None:
-        print(
-            "[ERROR: goose did not return a sentinel-wrapped content block.]",
-            file=sys.stderr,
-        )
-        if out[out_head_len:]:
-            print(out[out_head_len:].rstrip())
-        if err[err_head_len:]:
-            print(err[err_head_len:].rstrip(), file=sys.stderr)
-        return 1
+        # Fallback: try standard markdown fences if sentinel fails
+        content = strip_fences(out)
+        if not content.strip():
+             print(
+                "[ERROR: goose did not return a sentinel-wrapped content block and fallback failed.]",
+                file=sys.stderr,
+            )
+             if out[out_head_len:]:
+                 print(out[out_head_len:].rstrip())
+             if err[err_head_len:]:
+                 print(err[err_head_len:].rstrip(), file=sys.stderr)
+             return 1
+        else:
+            print("[WARNING: goose missed sentinel block. Used fallback markdown strip.]", file=sys.stderr)
 
     if not content or not content.strip():
         print("[ERROR: goose returned empty output]", file=sys.stderr)
-        if err:
-            print(err.rstrip(), file=sys.stderr)
+        if err[err_head_len:]:
+            print(err[err_head_len:].rstrip(), file=sys.stderr)
         return 1
 
     content = strip_fences(content)
@@ -195,14 +198,6 @@ def main() -> int:
     target.write_text(content, encoding="utf-8")
 
     print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-content)} chars)", file=sys.stderr)
-    if err[err_head_len:]:
-        print(err[err_head_len:].rstrip(), file=sys.stderr)
     return 0
 
 

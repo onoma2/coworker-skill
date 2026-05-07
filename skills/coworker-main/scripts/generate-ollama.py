@@ -19,10 +19,15 @@ from coworker_lib import (
     build_ollama_env,
     ensure_binary,
     extract_sentinel_block,
+    get_consensus_summary,
+    get_coworker_guidelines,
+    get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
     looks_like_ollama_failure,
     read_reference,
     resolve_text_input,
+    run_with_preview,
     strip_fences,
 )
 
@@ -31,13 +36,14 @@ DEFAULT_SYSTEM = (
     "Generate clean, idiomatic code matching the style of any reference "
     "provided. No explanations and no markdown fences. Output only the file "
     "contents. If the request is underspecified, make the smallest reasonable "
-    "implementation."
+    "implementation. NEVER include explanations, apologies, or conversational "
+    "filler before or after the sentinel block."
 )
 
 
-def _build_prompt(spec: str, context: str, target: str, system: str) -> str:
+def _build_prompt(spec: str, context: str, target: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{memory}{system}\n\n"
         f"Target path: {target}\n"
         "Generate the complete, executable file contents for that target path.\n"
         "Do NOT output the literal string '# your raw code goes here'. Output the actual working Python code.\n"
@@ -124,7 +130,8 @@ def main() -> int:
             return 1
 
     guidelines = get_coworker_guidelines()
-    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines)
+    memory = get_consensus_summary() + get_recent_history()
+    prompt = _build_prompt(args.spec, context, args.target, args.system, guidelines, memory)
 
     env_bundle = build_ollama_env("ollama")
 
@@ -205,14 +212,6 @@ def main() -> int:
     target.write_text(content, encoding="utf-8")
 
     print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-content)} chars)", file=sys.stderr)
-    if err:
-        print(err.rstrip(), file=sys.stderr)
     return 0
 
 

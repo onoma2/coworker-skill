@@ -8,13 +8,13 @@ This keeps the user's original Kimi-style interface:
 
 This wrapper prefers `opencode run --file` attachments so the prompt stays
 small and the file set stays explicit. A numbered corpus fallback remains
-available for cases where inline citations are more reliable.
+available via --inline-corpus if the provider's file attachment logic fails.
 """
 
 from __future__ import annotations
 
 import argparse
-import pathlib
+import os
 import pathlib
 import subprocess
 import sys
@@ -28,7 +28,10 @@ from coworker_lib import (
     WAIT_BANNER,
     build_opencode_env,
     ensure_binary,
+    get_consensus_summary,
+    get_coworker_guidelines,
     get_model_for_role,
+    get_recent_history,
     looks_like_env_failure,
     read_corpus,
     resolve_text_input,
@@ -47,13 +50,12 @@ DEFAULT_SYSTEM = (
     "Start immediately with the first bullet point."
 )
 
-import os
 DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("ask-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
 
 
-def _build_prompt(corpus: str, question: str, system: str) -> str:
+def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "", memory: str = "") -> str:
     return (
-        f"{system}\n\n"
+        f"{guidelines}{memory}{system}\n\n"
         "Use only the corpus below.\n\n"
         f"<corpus>\n{corpus}\n</corpus>\n\n"
         f"Question: {question}\n"
@@ -64,8 +66,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Ask opencode to read explicit files and answer one question. "
-            "Exit codes: 0 success, 1 runtime failure, 2 config error, "
-            "124 timeout, 127 missing executable."
+            "Exit codes: 0 success, 1 runtime/provider failure, 124 timeout, "
+            "127 missing executable."
         )
     )
     parser.add_argument("--paths", nargs="+", required=True, help="Files to read")
@@ -80,11 +82,6 @@ def main() -> int:
         help="Positional fallback for the question text when --question is omitted",
     )
     parser.add_argument(
-        "--dir",
-        default=".",
-        help="Directory to run opencode in",
-    )
-    parser.add_argument(
         "--system",
         default=DEFAULT_SYSTEM,
         help="Override the default analysis instructions",
@@ -95,14 +92,19 @@ def main() -> int:
         help="Path to the opencode executable",
     )
     parser.add_argument(
-        "--inline-corpus",
-        action="store_true",
-        help="Inline numbered file contents into the prompt instead of using --file",
+        "--dir",
+        default=".",
+        help="Working directory to pass through to opencode",
     )
     parser.add_argument(
         "--pure",
         action="store_true",
-        help="Run opencode with --pure",
+        help="Pass --pure through to opencode (may break some providers)",
+    )
+    parser.add_argument(
+        "--inline-corpus",
+        action="store_true",
+        help="Inline the file contents into the prompt text instead of using --file attachments",
     )
     parser.add_argument(
         "--timeout-sec",
@@ -117,14 +119,6 @@ def main() -> int:
         help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
     )
     args = parser.parse_args()
-
-    if args.pure:
-        print(
-            f"[CONFIG ERROR: --pure is incompatible with the pinned opencode model "
-            f"{DEFAULT_OPENCODE_MODEL}.]",
-            file=sys.stderr,
-        )
-        return 2
 
     try:
         args.opencode_bin = ensure_binary(args.opencode_bin)
@@ -144,27 +138,33 @@ def main() -> int:
         return 2
 
     guidelines = get_coworker_guidelines()
+    memory = get_consensus_summary() + get_recent_history()
     cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
 
     if args.inline_corpus:
         corpus = read_corpus(args.paths)
-        prompt = _build_prompt(corpus, args.question, args.system, guidelines)
+        prompt = _build_prompt(corpus, args.question, args.system, guidelines, memory)
     else:
         prompt = (
-            f"{guidelines}{args.system}\n\n"
+            f"{guidelines}{memory}{args.system}\n\n"
             "Use only the attached files.\n\n"
             f"Question: {args.question}\n"
         )
         for path in args.paths:
             cmd.extend(["--file", path])
 
+    if args.pure:
+        cmd.append("--pure")
+
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
-            [*cmd, "--", prompt],
+            cmd,
             env_bundle=build_opencode_env("opencode"),
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
             wait_banner=WAIT_BANNER,
+            stdout_preview_label="[preview stdout] ",
+            stderr_preview_label="[preview stderr] ",
         )
     except subprocess.TimeoutExpired:
         print(

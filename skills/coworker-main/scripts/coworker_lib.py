@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import datetime
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -134,6 +137,76 @@ def ensure_cowork_init() -> pathlib.Path:
         agents_path.write_text(default_agents, encoding="utf-8")
 
     return root
+
+
+def log_session(schema: str, transcript: str, state: dict, artifacts: dict[str, str] | None = None) -> str:
+    """
+    Log a coworker session to .cowork/history/.
+    Returns the session ID.
+    """
+    root = ensure_cowork_init()
+    history_dir = root / ".cowork" / "history"
+    history_dir.mkdir(exist_ok=True)
+
+    ts = datetime.datetime.now().strftime("%Y-%m-%d-%H%M")
+    
+    # Generate a unique hash for the session
+    content_to_hash = f"{schema}-{transcript}-{json.dumps(state, sort_keys=True)}"
+    session_hash = hashlib.sha256(content_to_hash.encode()).hexdigest()[:6]
+    
+    session_id = f"{ts}-{schema}-{session_hash}"
+    session_dir = history_dir / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    # Capture config hash for staleness detection
+    config_path = root / ".cowork" / "config.json"
+    config_hash = "none"
+    if config_path.exists():
+        config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest()[:8]
+
+    # Write state.json
+    full_state = {
+        "id": session_id,
+        "timestamp": datetime.datetime.now().isoformat(),
+        "schema": schema,
+        "config_hash": config_hash,
+        **state
+    }
+    with open(session_dir / "state.json", "w", encoding="utf-8") as f:
+        json.dump(full_state, f, indent=2)
+
+    # Write transcript.md
+    transcript_path = session_dir / "transcript.md"
+    header = f"# Session: {session_id}\n\n- Date: {ts}\n- Schema: {schema}\n\n---\n\n"
+    transcript_path.write_text(header + transcript, encoding="utf-8")
+
+    # Write artifacts
+    if artifacts:
+        art_dir = session_dir / "artifacts"
+        art_dir.mkdir(exist_ok=True)
+        for name, content in artifacts.items():
+            (art_dir / name).write_text(content, encoding="utf-8")
+
+    return session_id
+
+
+def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None) -> None:
+    """Append a resolved decision to .cowork/consensus.jsonl."""
+    root = ensure_cowork_init()
+    consensus_path = root / ".cowork" / "consensus.jsonl"
+    
+    entry = {
+        "timestamp": datetime.datetime.now().isoformat(),
+        "id": decision_id,
+        "decision": decision,
+        "session": session_id,
+        "confidence": confidence,
+    }
+    if supersedes:
+        entry["supersedes"] = supersedes
+        
+    with open(consensus_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
 
 
 def get_coworker_guidelines() -> str:
@@ -404,9 +477,12 @@ def run_with_preview(
         _kill_child(proc)
         raise KeyboardInterrupt
 
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        previous_handlers[signum] = signal.getsignal(signum)
-        signal.signal(signum, _signal_handler)
+    # Signal handlers only work in the main thread
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    if is_main_thread:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, _signal_handler)
 
     try:
         start = time.monotonic()
@@ -509,7 +585,8 @@ def run_with_preview(
         _kill_child(proc)
         raise
     finally:
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
+        if is_main_thread:
+            for signum, handler in previous_handlers.items():
+                signal.signal(signum, handler)
         if env_bundle:
             shutil.rmtree(env_bundle.base_dir, ignore_errors=True)

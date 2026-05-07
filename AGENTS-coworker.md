@@ -18,8 +18,8 @@ Assumptions:
 - **Context Preservation:** Always resolve a small, bounded file set (1-5 files) locally before delegating. Do not pass repo-wide context to coworkers.
 
 ### 2. Runner Selection Protocol
-- **Prefer `opencode`:** For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
-- **Prefer `goose`:** For medium/harder bounded design tasks where a tighter one-shot prompt is preferable.
+- **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
+- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama uses `:cloud` models).
 
 ### 3. Modular Skill Contracts
 

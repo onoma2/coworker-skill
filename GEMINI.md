@@ -1,6 +1,6 @@
 # Project Instructions: coworker-skill
 
-This repository is dedicated to designing and implementing "coworker skills" that allow for delegating tasks to external agents (like `opencode` or `goose`) from within a primary agent's context.
+This repository is dedicated to designing and implementing "coworker skills" that allow for calling independent providers as coworker agents (Opencode, Goose, Ollama, Gemini) from within a primary agent's context.
 
 ## Repository Structure
 
@@ -26,8 +26,8 @@ The following block should be included in the `AGENTS.md` of any repository usin
 - **Context Preservation:** Always resolve a small, bounded file set (1-5 files) locally before delegating. Do not pass repo-wide context to coworkers.
 
 ### 2. Runner Selection Protocol
-- **Prefer `opencode`:** For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
-- **Prefer `goose`:** For medium/harder bounded design tasks where a tighter one-shot prompt is preferable.
+- **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
+- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
 
 ### 3. Modular Skill Contracts
 

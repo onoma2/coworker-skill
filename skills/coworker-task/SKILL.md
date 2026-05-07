@@ -16,8 +16,7 @@ Delegate bounded code or document tasks to `opencode run`, `goose run`, `ollama 
 
 ## Tool Choice
 - Prefer `opencode` for larger or easier tasks where explicit file attachments are helpful and session-style tool use is acceptable.
-- Prefer `goose` for medium or harder bounded tasks where a tighter one-shot prompt is preferable.
-- Use `ollama` for offline or privacy-preserving execution. Default models can be customized via the `COWORKER_OLLAMA_MODEL` environment variable.
+- Prefer `goose`, `gemini`, or `ollama` for medium or harder bounded tasks where a tighter one-shot prompt is preferable. (Note: Ollama uses `:cloud` models). Default models can be configured via environment variables or `.cowork/config.json`.
 - **Constraints:** The `opencode` helpers pin the model to `opencode-go/deepseek-v4-flash`; do not use `--pure` with them because that provider is unavailable in pure mode.
 
 ## When To Delegate
@@ -95,8 +94,7 @@ Verification MUST specifically challenge the **latest changes**:
 2. Write one narrow prompt.
 3. Choose the runner:
    - `opencode` for larger/easier tasks
-   - `goose` or `gemini` for medium/harder tasks
-   - `ollama` for offline tasks
+   - `goose`, `gemini`, or `ollama` for medium/harder tasks
 4. For analysis with `opencode`, run:
 
 ```bash

@@ -63,6 +63,14 @@ def build_ollama_env(tool_name: str = "ollama") -> EnvBundle:
     base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
     return EnvBundle(env=env, base_dir=base)
 
+def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
+    env = os.environ.copy()
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
+    # We leave GEMINI_HOME alone so it picks up the user's API key
+    # but we could optionally redirect state if needed. For now, 
+    # we just need the base tempdir for cleanup consistency.
+    return EnvBundle(env=env, base_dir=base)
+
 
 def looks_like_env_failure(stderr: str, extra_needles: Iterable[str] = ()) -> bool:
     hay = stderr.lower()
@@ -93,6 +101,17 @@ def looks_like_ollama_failure(stdout: str, stderr: str) -> bool:
         "model not found",
         "try pulling it first",
         "error:",
+    )
+    return any(needle in hay for needle in needles)
+
+def looks_like_gemini_failure(stdout: str, stderr: str) -> bool:
+    hay = f"{stdout}\n{stderr}".lower()
+    needles = (
+        "quota exceeded",
+        "api key not valid",
+        "authentication failed",
+        "model not found",
+        "429 too many requests",
     )
     return any(needle in hay for needle in needles)
 

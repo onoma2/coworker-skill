@@ -7,12 +7,12 @@ disable-model-invocation: true
 # Coworker Task
 
 ## Purpose
-Delegate bounded code or document tasks to `opencode run`, `goose run`, or `ollama run` while keeping the input corpus explicit and reproducible.
+Delegate bounded code or document tasks to `opencode run`, `goose run`, `ollama run`, or `gemini` while keeping the input corpus explicit and reproducible.
 
 ## Prerequisites
 - Python 3
 - Repo-local helper scripts in `skills/coworker-task/scripts/`
-- `opencode` or `goose` CLI installed and configured
+- `opencode`, `goose`, `ollama`, or `gemini` CLI installed and configured
 
 ## Tool Choice
 - Prefer `opencode` for larger or easier tasks where explicit file attachments are helpful and session-style tool use is acceptable.
@@ -95,7 +95,8 @@ Verification MUST specifically challenge the **latest changes**:
 2. Write one narrow prompt.
 3. Choose the runner:
    - `opencode` for larger/easier tasks
-   - `goose` or `ollama` for medium/harder tasks
+   - `goose` or `gemini` for medium/harder tasks
+   - `ollama` for offline tasks
 4. For analysis with `opencode`, run:
 
 ```bash
@@ -132,11 +133,23 @@ python3 skills/coworker-task/scripts/ask-ollama.py --paths <files...> --question
 python3 skills/coworker-task/scripts/generate-ollama.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
 ```
 
-10. Wait for the helper to complete before doing local analysis or implementation.
-11. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
+10. For analysis with `gemini`, run:
+
+```bash
+python3 skills/coworker-task/scripts/ask-gemini.py --paths <files...> --question "<question>" [--model <model>]
+```
+
+11. For file generation with `gemini`, run:
+
+```bash
+python3 skills/coworker-task/scripts/generate-gemini.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
+```
+
+12. Wait for the helper to complete before doing local analysis or implementation.
+13. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
    - **RED**: If it fails, treat as a task failure.
    - **GREEN**: If it passes, proceed to synthesis.
-12. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
+14. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
 
 ## Workflow Pattern
 

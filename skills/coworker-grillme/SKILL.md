@@ -51,7 +51,7 @@ This is not a replacement for the standard `grillme` workflow (direct user-inter
 - Do not hand coworkers an open-ended repo-wide context by default.
 - State briefly which files were selected and why when the selection was inferred locally.
 
-## Workflow
+## Workflow (Feature Interrogation)
 1. Restate the user’s plan or task as one bounded coworker prompt.
 2. Run the dual-coworker brainstorm script with a specific interrogation question:
 

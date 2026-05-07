@@ -209,8 +209,8 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         f.write(json.dumps(entry) + "\n")
 
 
-def get_recent_history(limit: int = 3, schema: str | None = None) -> str:
-    """Read the latest session transcripts for recall."""
+def get_recent_history(limit: int = 1, schema: str | None = None) -> str:
+    """Read the latest session transcripts for recall. Reduced limit to prevent context bloat."""
     try:
         root = find_project_root()
         history_dir = root / ".cowork" / "history"
@@ -242,8 +242,11 @@ def get_recent_history(limit: int = 3, schema: str | None = None) -> str:
                 continue
 
             content = transcript_path.read_text(encoding="utf-8")
-            # Strip thought blocks to save context space
             content = strip_thought_blocks(content)
+            
+            # Truncate very long transcripts
+            if len(content) > 2000:
+                content = content[:2000] + "\n... [TRANSCRIPT TRUNCATED FOR CONTEXT SPACE] ..."
             
             blocks.append(
                 f"<previous_session id='{state.get('id')}' schema='{state.get('schema')}'>\n"
@@ -317,7 +320,21 @@ def get_coworker_guidelines() -> str:
         return ""
 
 
+def get_vision_summary() -> str:
+    """Read the optional .cowork/VISION.md file."""
+    try:
+        root = find_project_root()
+        vision_path = root / ".cowork" / "VISION.md"
+        if not vision_path.exists():
+            return ""
+        content = vision_path.read_text(encoding="utf-8").strip()
+        return f"<product_vision>\n{content}\n</product_vision>\n\n"
+    except Exception:
+        return ""
+
+
 def get_model_for_role(role: str, provider: str, default: str) -> str:
+
     """Read the .cowork/config.json file (project) or coworker-main/config.json (global) to map a role to a model."""
     try:
         # 1. Check project-local config

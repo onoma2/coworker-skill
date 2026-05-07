@@ -199,6 +199,12 @@ def main() -> int:
     target.write_text(content, encoding="utf-8")
 
     print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+content)} chars)", file=sys.stderr)
     if err:
         print(err.rstrip(), file=sys.stderr)
     return 0

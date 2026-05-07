@@ -17,6 +17,7 @@ from coworker_lib import (
     read_corpus,
     resolve_text_input,
     run_with_preview,
+    strip_thought_blocks,
     validate_existing_paths,
 )
 
@@ -25,7 +26,9 @@ DEFAULT_SYSTEM = (
     "You are a precise code/document analyst. Read only the provided corpus "
     "and answer the question concisely. Quote file paths and line numbers "
     "when relevant. Output structured bullets, not prose. Keep the answer "
-    "under 800 words. If the corpus is insufficient, say so explicitly."
+    "under 800 words. If the corpus is insufficient, say so explicitly. "
+    "NEVER begin with conversational filler like 'Here is the analysis'. "
+    "Start immediately with the first bullet point."
 )
 
 

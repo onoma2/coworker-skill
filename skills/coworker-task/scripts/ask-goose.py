@@ -130,9 +130,11 @@ def main() -> int:
         return 1
 
     if out[out_head_len:]:
-        print(out[out_head_len:].rstrip())
-    if err[err_head_len:]:
-        if returncode != 0 and looks_like_env_failure(err):
+        rest_out = strip_thought_blocks(out[out_head_len:])
+        if rest_out.strip():
+            print(rest_out.rstrip())
+    if returncode != 0 and err[err_head_len:]:
+        if looks_like_env_failure(err):
             print(
                 "[ENVIRONMENT ERROR: goose failed due to local state/log/permission setup. "
                 "Retry this helper with escalated permissions.]",
@@ -144,6 +146,11 @@ def main() -> int:
         return 1
 
     return returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+rn returncode
 
 
 if __name__ == "__main__":

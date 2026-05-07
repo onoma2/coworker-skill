@@ -18,6 +18,14 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+# Try to import strip_thought_blocks from coworker_lib if it exists in the repo root
+try:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "skills" / "coworker-task" / "scripts"))
+    from coworker_lib import strip_thought_blocks
+except ImportError:
+    def strip_thought_blocks(text: str) -> str:
+        return text
+
 def _repo_root_from_script() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[3]
 
@@ -97,17 +105,20 @@ def _run(
             break
         except subprocess.TimeoutExpired:
             with print_lock:
-                print(WAIT_BANNER, file=sys.stderr)
+                print("[wrapper] still waiting...", file=sys.stderr)
     return proc.returncode, "".join(out_head) + out_rest, "".join(err_head) + err_rest
 
 def _section(name: str, rc: int, out: str, err: str) -> str:
     status = "success" if rc == 0 else "failure"
     parts = [f"=== {name} ===", f"[status={status} exit_code={rc}]"]
-    if out.strip():
-        parts.append(out.rstrip())
+    
+    out_clean = strip_thought_blocks(out) if 'strip_thought_blocks' in globals() else out
+    if out_clean.strip():
+        parts.append(out_clean.rstrip())
     else:
         parts.append("[no stdout]")
-    if err.strip():
+        
+    if rc != 0 and err.strip():
         parts.append(f"--- {name} STDERR ---")
         parts.append(err.rstrip())
     return "\n".join(parts)

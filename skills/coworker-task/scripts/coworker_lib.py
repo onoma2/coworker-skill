@@ -200,6 +200,21 @@ def read_reference(path_str: str) -> str:
     return f"<reference path='{path}'>\n{content}\n</reference>\n"
 
 
+def strip_thought_blocks(text: str) -> str:
+    if "<think>" not in text or "</think>" not in text:
+        return text
+    
+    parts = []
+    current = text
+    while "<think>" in current and "</think>" in current:
+        start = current.index("<think>")
+        end = current.index("</think>") + len("</think>")
+        parts.append(current[:start])
+        current = current[end:].lstrip("\n")
+    parts.append(current)
+    return "".join(parts)
+
+
 def strip_fences(text: str) -> str:
     stripped = text.strip()
     if not stripped.startswith("```"):
@@ -261,6 +276,7 @@ def run_with_preview(
 
         shown_lines = 0
         last_reminder = start
+        in_think_block = False
         while selector.get_map() and shown_lines < preview_lines:
             remaining = timeout_sec - (time.monotonic() - start)
             if remaining <= 0:
@@ -268,7 +284,7 @@ def run_with_preview(
                 raise subprocess.TimeoutExpired(cmd, timeout_sec)
             now = time.monotonic()
             if now - last_reminder >= WAIT_REMINDER_SEC:
-                print(wait_banner, file=sys.stderr)
+                print("[wrapper] still waiting...", file=sys.stderr)
                 last_reminder = now
             events = selector.select(timeout=remaining)
             if not events:
@@ -279,9 +295,17 @@ def run_with_preview(
                 if line == "":
                     selector.unregister(key.fileobj)
                     continue
+                
+                if "<think>" in line:
+                    in_think_block = True
+                if "</think>" in line:
+                    in_think_block = False
+                    continue
+                    
                 if key.data == "stdout":
                     out_head.append(line)
-                    if line.strip():
+                    stripped_line = line.strip()
+                    if stripped_line and not in_think_block and not stripped_line.startswith("import "):
                         if stdout_preview_label is None:
                             print(line, end="")
                         else:
@@ -289,7 +313,8 @@ def run_with_preview(
                         shown_lines += 1
                 else:
                     err_head.append(line)
-                    if line.strip():
+                    stripped_line = line.strip()
+                    if stripped_line:
                         if stderr_preview_label is None:
                             print(line, end="", file=sys.stderr)
                         else:
@@ -308,7 +333,7 @@ def run_with_preview(
                 out_rest, err_rest = proc.communicate(timeout=wait_chunk)
                 break
             except subprocess.TimeoutExpired:
-                print(wait_banner, file=sys.stderr)
+                print("[wrapper] still waiting...", file=sys.stderr)
 
         out_prefix = "".join(out_head)
         err_prefix = "".join(err_head)

@@ -168,9 +168,11 @@ def main() -> int:
         return 1
 
     if out[out_head_len:]:
-        print(out[out_head_len:].rstrip())
-    if err[err_head_len:]:
-        if returncode != 0 and looks_like_env_failure(err, ("wal_checkpoint",)):
+        rest_out = strip_thought_blocks(out[out_head_len:])
+        if rest_out.strip():
+            print(rest_out.rstrip())
+    if returncode != 0 and err[err_head_len:]:
+        if looks_like_env_failure(err, ("wal_checkpoint",)):
             print(
                 "[ENVIRONMENT ERROR: opencode failed due to local state/log/permission setup. "
                 "Retry this helper with escalated permissions.]",

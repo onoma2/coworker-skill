@@ -155,8 +155,10 @@ def main() -> int:
         return 1
 
     if out:
-        print(out.rstrip())
-    if err:
+        rest_out = strip_thought_blocks(out)
+        if rest_out.strip():
+            print(rest_out.rstrip())
+    if returncode != 0 and err:
         print(err.rstrip(), file=sys.stderr)
 
     if looks_like_ollama_failure(out, err):

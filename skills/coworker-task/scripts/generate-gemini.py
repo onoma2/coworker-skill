@@ -27,7 +27,8 @@ DEFAULT_SYSTEM = (
     "Generate clean, idiomatic code matching the style of any reference "
     "provided. No explanations and no markdown fences. Output only the file "
     "contents. If the request is underspecified, make the smallest reasonable "
-    "implementation."
+    "implementation. NEVER include explanations, apologies, or conversational "
+    "filler before or after the sentinel block."
 )
 
 

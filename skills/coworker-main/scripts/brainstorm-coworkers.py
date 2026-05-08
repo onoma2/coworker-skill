@@ -23,8 +23,10 @@ if str(lib_dir) not in sys.path:
 try:
     from coworker_lib import (
         WAIT_BANNER,
+        build_provider_result,
         find_skill_root,
         format_result_section,
+        infer_project_root,
         log_session,
         run_with_preview,
     )
@@ -33,8 +35,19 @@ except ImportError:
     WAIT_BANNER = "[wrapper] WAIT FOR WRAPPER TO FINISH."
     def find_skill_root() -> pathlib.Path:
         return pathlib.Path(__file__).resolve().parents[2]
-    def format_result_section(name: str, rc: int, out: str, err: str) -> str:
+    def build_provider_result(provider: str, returncode: int, stdout: str, stderr: str, **_: object):
+        return type("ProviderRunResultFallback", (), {
+            "provider": provider,
+            "returncode": returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "failure_kind": None,
+            "ok": returncode == 0,
+        })()
+    def format_result_section(name: str, rc: int, out: str, err: str, failure_kind: str | None = None) -> str:
         return f"=== {name} ===\n[rc={rc}]\n{out}\n{err}"
+    def infer_project_root(paths, fallback=None):
+        return pathlib.Path(fallback or os.getcwd())
     def log_session(*args, **kwargs):
         return "none"
     def run_with_preview(*args, **kwargs):
@@ -113,6 +126,7 @@ def main() -> int:
         "ollama": pathlib.Path(args.ollama_helper),
         "gemini": pathlib.Path(args.gemini_helper),
     }
+    project_root = infer_project_root(args.paths, fallback=os.getcwd())
 
     commands = {}
     if "opencode" in args.providers:
@@ -132,36 +146,49 @@ def main() -> int:
     print_lock = threading.Lock()
     results = {}
 
-    def _worker(name: str, cmd: list[str]) -> tuple[str, int, str, str]:
-        rc, out, err, _, _ = run_with_preview(
+    def _worker(name: str, cmd: list[str]):
+        rc, out, err, out_head_len, err_head_len = run_with_preview(
             cmd, 
             env_bundle=None, 
             timeout_sec=args.timeout_sec, 
             preview_lines=args.preview_lines,
-            cwd=os.getcwd(),
+            cwd=project_root,
             print_lock=print_lock,
             stdout_preview_label=f"[preview {name} stdout] ",
             stderr_preview_label=f"[preview {name} stderr] ",
             wait_banner=WAIT_BANNER
         )
-        return name, rc, out, err
+        return name, build_provider_result(
+            name.lower(),
+            rc,
+            out,
+            err,
+            stdout_head_len=out_head_len,
+            stderr_head_len=err_head_len,
+        )
 
     if len(commands) > 1 and args.max_parallel > 1:
         with ThreadPoolExecutor(max_workers=min(args.max_parallel, len(commands))) as executor:
             futures = [executor.submit(_worker, name, cmd) for name, cmd in commands.items()]
             for future in futures:
-                name, rc, out, err = future.result()
-                results[name] = (rc, out, err)
+                name, result = future.result()
+                results[name] = result
     else:
         for name, cmd in commands.items():
-            name, rc, out, err = _worker(name, cmd)
-            results[name] = (rc, out, err)
+            name, result = _worker(name, cmd)
+            results[name] = result
 
     final_output = []
     for name in ["OPENCODE", "GOOSE", "OLLAMA", "GEMINI"]:
         if name in results:
-            rc, out, err = results[name]
-            section = format_result_section(name, rc, out, err)
+            result = results[name]
+            section = format_result_section(
+                name,
+                result.returncode,
+                result.stdout,
+                result.stderr,
+                failure_kind=result.failure_kind,
+            )
             print(section)
             print()
             final_output.append(section)
@@ -174,11 +201,20 @@ def main() -> int:
             "question": args.question,
             "paths": args.paths,
             "providers": args.providers,
-            "results": {name: {"rc": rc} for name, (rc, _, _) in results.items()}
-        }
+            "results": {
+                name: {
+                    "rc": result.returncode,
+                    "status": "success" if result.ok else "failure",
+                    "failure_kind": result.failure_kind,
+                    "needs_escalation": getattr(result, "needs_escalation", False),
+                }
+                for name, result in results.items()
+            }
+        },
+        project_root=project_root,
     )
 
-    if any(rc != 0 for rc, _, _ in results.values()):
+    if any(not result.ok for result in results.values()):
         return 1
     return 0
 

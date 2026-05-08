@@ -138,6 +138,7 @@ def main() -> int:
         cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
         if args.context:
             cmd.extend(["--file", args.context])
+        cmd.append(prompt)
 
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
             cmd,

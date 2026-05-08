@@ -26,13 +26,13 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    build_provider_result,
     build_opencode_env,
     ensure_binary,
     get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
     get_recent_history,
-    looks_like_env_failure,
     read_corpus,
     resolve_text_input,
     run_with_preview,
@@ -155,6 +155,7 @@ def main() -> int:
 
     if args.pure:
         cmd.append("--pure")
+    cmd.append(prompt)
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
@@ -183,16 +184,25 @@ def main() -> int:
         rest_out = strip_thought_blocks(out[out_head_len:])
         if rest_out.strip():
             print(rest_out.rstrip())
-    if returncode != 0 and err[err_head_len:]:
-        if looks_like_env_failure(err, ("wal_checkpoint",)):
+    result = build_provider_result(
+        "opencode",
+        returncode,
+        out,
+        err,
+        stdout_head_len=out_head_len,
+        stderr_head_len=err_head_len,
+    )
+    if not result.ok and err[err_head_len:]:
+        if result.needs_escalation:
             print(
                 "[ENVIRONMENT ERROR: opencode failed due to local state/log/permission setup. "
                 "Retry this helper with escalated permissions.]",
                 file=sys.stderr,
             )
         print(err[err_head_len:].rstrip(), file=sys.stderr)
-
-    return returncode
+    if not result.ok and result.failure_kind == "provider":
+        return 1
+    return result.returncode
 
 
 if __name__ == "__main__":

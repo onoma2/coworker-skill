@@ -16,17 +16,15 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    build_provider_result,
     build_ollama_env,
     ensure_binary,
     get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
     get_recent_history,
-    looks_like_env_failure,
-    looks_like_ollama_failure,
     read_corpus,
     resolve_text_input,
-    run_with_preview,
     strip_thought_blocks,
     validate_existing_paths,
 )
@@ -173,13 +171,18 @@ def main() -> int:
         rest_out = strip_thought_blocks(out)
         if rest_out.strip():
             print(rest_out.rstrip())
-    if returncode != 0 and err:
+    result = build_provider_result("ollama", returncode, out, err)
+    if not result.ok and err:
+        if result.needs_escalation:
+            print(
+                "[ENVIRONMENT ERROR: ollama failed due to local state/log/permission setup. "
+                "Retry this helper with escalated permissions.]",
+                file=sys.stderr,
+            )
         print(err.rstrip(), file=sys.stderr)
-
-    if looks_like_ollama_failure(out, err):
+    if not result.ok and result.failure_kind == "provider":
         return 1
-
-    return returncode
+    return result.returncode
 
 
 if __name__ == "__main__":

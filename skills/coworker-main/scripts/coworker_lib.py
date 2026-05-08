@@ -27,6 +27,9 @@ WAIT_REMINDER_SEC = 20
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_PROVIDER_ENV_NEEDLES: dict[str, tuple[str, ...]] = {
+    "opencode": ("wal_checkpoint",),
+}
 
 def visible_text(text: str) -> str:
     """Strip ANSI escape sequences and whitespace."""
@@ -37,6 +40,23 @@ def visible_text(text: str) -> str:
 class EnvBundle:
     env: dict[str, str]
     base_dir: pathlib.Path
+
+
+@dataclass(frozen=True)
+class ProviderRunResult:
+    provider: str
+    returncode: int
+    stdout: str
+    stderr: str
+    stdout_head_len: int = 0
+    stderr_head_len: int = 0
+    status: str = "success"
+    failure_kind: str | None = None
+    needs_escalation: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "success"
 
 
 def _kill_child(proc: subprocess.Popen[str]) -> None:
@@ -84,13 +104,25 @@ def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
     return EnvBundle(env=env, base_dir=base)
 
 
-def find_project_root() -> pathlib.Path:
-    """Search upwards from CWD for the project root (.cowork or .git)."""
-    curr = pathlib.Path(os.getcwd()).resolve()
+def find_project_root(start: str | pathlib.Path | None = None) -> pathlib.Path:
+    """Search upwards from a start path for the project root (.cowork or .git)."""
+    curr = pathlib.Path(start).resolve() if start is not None else pathlib.Path(os.getcwd()).resolve()
     for parent in [curr] + list(curr.parents):
         if (parent / ".cowork").exists() or (parent / ".git").exists():
             return parent
     return curr
+
+
+def infer_project_root(paths: Iterable[str], fallback: str | pathlib.Path | None = None) -> pathlib.Path:
+    """Infer the most relevant project root from explicit input paths."""
+    for raw in paths:
+        candidate = pathlib.Path(raw).resolve()
+        if candidate.is_file():
+            candidate = candidate.parent
+        root = find_project_root(candidate)
+        if (root / ".git").exists() or (root / ".cowork").exists():
+            return root
+    return find_project_root(fallback)
 
 
 def find_skill_root() -> pathlib.Path:
@@ -100,9 +132,9 @@ def find_skill_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[2]
 
 
-def ensure_cowork_init() -> pathlib.Path:
+def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.Path:
     """Ensure .cowork/ directory and default files exist in the project root."""
-    root = find_project_root()
+    root = find_project_root(root_hint)
     cowork_dir = root / ".cowork"
 
     # Only initialize if we are in a proper project (has .git or already has .cowork)
@@ -139,12 +171,18 @@ def ensure_cowork_init() -> pathlib.Path:
     return root
 
 
-def log_session(schema: str, transcript: str, state: dict, artifacts: dict[str, str] | None = None) -> str:
+def log_session(
+    schema: str,
+    transcript: str,
+    state: dict,
+    artifacts: dict[str, str] | None = None,
+    project_root: str | pathlib.Path | None = None,
+) -> str:
     """
     Log a coworker session to .cowork/history/.
     Returns the session ID.
     """
-    root = ensure_cowork_init()
+    root = ensure_cowork_init(project_root)
     history_dir = root / ".cowork" / "history"
     history_dir.mkdir(exist_ok=True)
 
@@ -412,6 +450,64 @@ def looks_like_gemini_failure(stdout: str, stderr: str) -> bool:
     return any(needle in hay for needle in needles)
 
 
+def classify_provider_failure(
+    provider: str,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> str | None:
+    provider_name = provider.lower()
+    provider_detector = {
+        "goose": looks_like_provider_failure,
+        "ollama": looks_like_ollama_failure,
+        "gemini": looks_like_gemini_failure,
+    }.get(provider_name)
+    provider_env_needles = _PROVIDER_ENV_NEEDLES.get(provider_name, ())
+
+    if provider_detector and provider_detector(stdout, stderr):
+        return "provider"
+    if returncode == 0:
+        return None
+    if returncode == 2:
+        return "configuration"
+    if returncode == 124:
+        return "timeout"
+    if returncode == 127:
+        return "missing_executable"
+    if looks_like_env_failure(stderr, provider_env_needles):
+        return "environment"
+    return "runtime"
+
+
+def build_provider_result(
+    provider: str,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    *,
+    stdout_head_len: int = 0,
+    stderr_head_len: int = 0,
+) -> ProviderRunResult:
+    failure_kind = classify_provider_failure(
+        provider,
+        returncode,
+        stdout,
+        stderr,
+    )
+    status = "success" if failure_kind is None else "failure"
+    return ProviderRunResult(
+        provider=provider,
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        stdout_head_len=stdout_head_len,
+        stderr_head_len=stderr_head_len,
+        status=status,
+        failure_kind=failure_kind,
+        needs_escalation=failure_kind == "environment",
+    )
+
+
 def ensure_binary(bin_name: str) -> str:
     resolved = shutil.which(bin_name)
     if resolved is None:
@@ -547,10 +643,13 @@ def check_similarity(text1: str, text2: str) -> float:
     return difflib.SequenceMatcher(None, text1, text2).ratio()
 
 
-def format_result_section(name: str, rc: int, out: str, err: str) -> str:
+def format_result_section(name: str, rc: int, out: str, err: str, failure_kind: str | None = None) -> str:
     """Format the results of a coworker run into a structured text block."""
-    status = "success" if rc == 0 else "failure"
-    parts = [f"=== {name} ===", f"[status={status} exit_code={rc}]"]
+    status = "success" if rc == 0 and failure_kind is None else "failure"
+    header = f"[status={status} exit_code={rc}]"
+    if failure_kind:
+        header = f"{header} [failure_kind={failure_kind}]"
+    parts = [f"=== {name} ===", header]
     
     out_clean = strip_thought_blocks(out)
     if out_clean.strip():

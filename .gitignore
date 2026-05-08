@@ -1,2 +1,23 @@
 ref/
-.DS_store
+
+# macOS
+.DS_Store
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+
+# Pytest
+.pytest_cache/
+
+# Local virtualenvs
+.venv/
+venv/
+env/
+
+# Editor noise
+.vscode/
+.idea/
+
+# Transient cowork runtime state
+.cowork/rooms/

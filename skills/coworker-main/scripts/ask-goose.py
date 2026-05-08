@@ -15,14 +15,13 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    build_provider_result,
     build_goose_env,
     ensure_binary,
     get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
     get_recent_history,
-    looks_like_env_failure,
-    looks_like_provider_failure,
     read_corpus,
     resolve_text_input,
     run_with_preview,
@@ -149,19 +148,25 @@ def main() -> int:
         rest_out = strip_thought_blocks(out[out_head_len:])
         if rest_out.strip():
             print(rest_out.rstrip())
-    if returncode != 0 and err[err_head_len:]:
-        if looks_like_env_failure(err):
+    result = build_provider_result(
+        "goose",
+        returncode,
+        out,
+        err,
+        stdout_head_len=out_head_len,
+        stderr_head_len=err_head_len,
+    )
+    if not result.ok and err[err_head_len:]:
+        if result.needs_escalation:
             print(
                 "[ENVIRONMENT ERROR: goose failed due to local state/log/permission setup. "
                 "Retry this helper with escalated permissions.]",
                 file=sys.stderr,
             )
         print(err[err_head_len:].rstrip(), file=sys.stderr)
-
-    if looks_like_provider_failure(out, err):
+    if not result.ok and result.failure_kind == "provider":
         return 1
-
-    return returncode
+    return result.returncode
 
 
 if __name__ == "__main__":

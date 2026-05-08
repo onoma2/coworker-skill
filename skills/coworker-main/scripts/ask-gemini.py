@@ -16,14 +16,13 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    build_provider_result,
     build_gemini_env,
     ensure_binary,
     get_consensus_summary,
     get_coworker_guidelines,
     get_model_for_role,
     get_recent_history,
-    looks_like_env_failure,
-    looks_like_gemini_failure,
     read_corpus,
     resolve_text_input,
     run_with_preview,
@@ -137,7 +136,8 @@ def main() -> int:
         )
     except subprocess.TimeoutExpired:
         print(
-            f"[TIMEOUT ERROR: gemini did not return within {args.timeout_sec} seconds.]",
+            f"[TIMEOUT ERROR: gemini did not return within {args.timeout_sec} seconds. "
+            f"model={args.model}]",
             file=sys.stderr,
         )
         return 124
@@ -150,19 +150,25 @@ def main() -> int:
 
     if out[out_head_len:]:
         print(out[out_head_len:].rstrip())
+    result = build_provider_result(
+        "gemini",
+        returncode,
+        out,
+        err,
+        stdout_head_len=out_head_len,
+        stderr_head_len=err_head_len,
+    )
     if err[err_head_len:]:
-        if returncode != 0 and looks_like_env_failure(err):
+        if not result.ok and result.needs_escalation:
             print(
                 "[ENVIRONMENT ERROR: gemini failed due to local state/log/permission setup. "
                 "Retry this helper with escalated permissions.]",
                 file=sys.stderr,
             )
         print(err[err_head_len:].rstrip(), file=sys.stderr)
-
-    if looks_like_gemini_failure(out, err):
+    if not result.ok and result.failure_kind == "provider":
         return 1
-
-    return returncode
+    return result.returncode
 
 
 if __name__ == "__main__":

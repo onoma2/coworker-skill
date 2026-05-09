@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import base64
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from dataclasses import asdict
 from typing import Iterable
 
 
@@ -27,6 +29,10 @@ WAIT_REMINDER_SEC = 20
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_STRUCTURED_TAG_RE = re.compile(
+    r"</?(repository_guidelines|consensus_ledger|recent_history|previous_session|product_vision)(?: [^>]*)?>",
+    re.IGNORECASE,
+)
 _PROVIDER_ENV_NEEDLES: dict[str, tuple[str, ...]] = {
     "opencode": ("wal_checkpoint",),
 }
@@ -34,6 +40,11 @@ _PROVIDER_ENV_NEEDLES: dict[str, tuple[str, ...]] = {
 def visible_text(text: str) -> str:
     """Strip ANSI escape sequences and whitespace."""
     return _ANSI_RE.sub("", text).strip()
+
+
+def strip_known_structured_tags(text: str) -> str:
+    """Remove only coworker-owned metadata tags from provider-visible prompt text."""
+    return _STRUCTURED_TAG_RE.sub("", text)
 
 
 @dataclass
@@ -57,6 +68,32 @@ class ProviderRunResult:
     @property
     def ok(self) -> bool:
         return self.status == "success"
+
+
+@dataclass(frozen=True)
+class PromptPayload:
+    mode: str
+    primary_text: str
+    system: str = ""
+    corpus: str = ""
+    context: str = ""
+    target: str = ""
+    guidelines: str = ""
+    consensus: str = ""
+    history: str = ""
+    vision: str = ""
+    use_attached_files: bool = False
+
+
+def serialize_prompt_payload(payload: PromptPayload) -> str:
+    raw = json.dumps(asdict(payload), sort_keys=True).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def deserialize_prompt_payload(encoded: str) -> PromptPayload:
+    raw = base64.urlsafe_b64decode(encoded.encode("ascii"))
+    data = json.loads(raw.decode("utf-8"))
+    return PromptPayload(**data)
 
 
 def _kill_child(proc: subprocess.Popen[str]) -> None:
@@ -142,6 +179,8 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
         return root
 
     cowork_dir.mkdir(exist_ok=True)
+    for dirname in ("sessions", "consensus", "notes", "templates", "artifacts", "rooms"):
+        (cowork_dir / dirname).mkdir(exist_ok=True)
 
     config_path = cowork_dir / "config.json"
     if not config_path.exists():
@@ -152,9 +191,9 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
                 "opencode": {"1": "opencode-go/deepseek-v4-flash"}
             },
             "roles": {
-                "ask-gemini": 2, "generate-gemini": 1,
-                "ask-ollama": 1, "generate-ollama": 2,
-                "ask-opencode": 1, "generate-opencode": 1
+                "ask-gemini": 2, "task-gemini": 1,
+                "ask-ollama": 1, "task-ollama": 2,
+                "ask-opencode": 1, "task-opencode": 1
             }
         }
         with open(config_path, "w", encoding="utf-8") as f:
@@ -171,6 +210,229 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
     return root
 
 
+def _frontmatter_scalar(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value)
+    if text == "" or any(ch in text for ch in ":\n[]{}#\"'"):
+        return json.dumps(text)
+    return text
+
+
+def render_frontmatter(data: dict[str, object]) -> str:
+    lines = ["---"]
+    for key, value in data.items():
+        if value is None:
+            continue
+        if isinstance(value, list):
+            if not value:
+                lines.append(f"{key}: []")
+                continue
+            lines.append(f"{key}:")
+            for item in value:
+                lines.append(f"  - {_frontmatter_scalar(item)}")
+            continue
+        lines.append(f"{key}: {_frontmatter_scalar(value)}")
+    lines.append("---")
+    return "\n".join(lines) + "\n"
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
+    if not text.startswith("---\n"):
+        return {}, text
+    marker = "\n---\n"
+    end = text.find(marker, 4)
+    if end == -1:
+        return {}, text
+    frontmatter_text = text[4:end]
+    body = text[end + len(marker):]
+    data: dict[str, str] = {}
+    current_key: str | None = None
+    for raw_line in frontmatter_text.splitlines():
+        if raw_line.startswith("  - ") and current_key:
+            existing = data.get(current_key, "")
+            item = raw_line[4:]
+            data[current_key] = f"{existing}\n{item}".strip()
+            continue
+        if ":" not in raw_line:
+            continue
+        key, value = raw_line.split(":", 1)
+        current_key = key.strip()
+        data[current_key] = value.strip().strip('"')
+    return data, body
+
+
+def render_wikilink(target: str, display: str | None = None) -> str:
+    return f"[[{target}|{display}]]" if display else f"[[{target}]]"
+
+
+def _render_session_note(full_state: dict[str, object], transcript: str, session_id: str) -> str:
+    related_decisions = [
+        render_wikilink(f"consensus/{decision_id}")
+        for decision_id in full_state.get("related_decisions", [])
+    ]
+    frontmatter = {
+        "id": session_id,
+        "schema": full_state.get("schema"),
+        "timestamp": full_state.get("timestamp"),
+        "config_hash": full_state.get("config_hash"),
+        "providers": full_state.get("providers", []),
+        "related_decisions": related_decisions,
+        "tags": ["coworker", str(full_state.get("schema", "session"))],
+    }
+    body = transcript.rstrip() + "\n"
+    return render_frontmatter(frontmatter) + "\n" + body
+
+
+def _render_consensus_note(entry: dict[str, object]) -> str:
+    decision_id = str(entry["id"])
+    session_id = str(entry["session"])
+    frontmatter = {
+        "decision_id": decision_id,
+        "timestamp": entry.get("timestamp"),
+        "confidence": entry.get("confidence"),
+        "session": render_wikilink(f"sessions/{session_id}"),
+        "discussed_in": [render_wikilink(f"sessions/{session_id}")],
+        "supersedes": entry.get("supersedes", []),
+        "tags": ["decision", "consensus"],
+    }
+    body = (
+        f"# {decision_id}\n\n"
+        f"- Decision: {entry.get('decision')}\n"
+        f"- Session: {render_wikilink(f'sessions/{session_id}')}\n"
+        f"- Confidence: {entry.get('confidence')}\n"
+    )
+    return render_frontmatter(frontmatter) + "\n" + body
+
+
+def _render_evergreen_note(
+    note_id: str,
+    title: str,
+    body: str,
+    schema: str,
+    status: str,
+    tags: list[str],
+    related_decisions: list[str],
+) -> str:
+    frontmatter = {
+        "id": note_id,
+        "schema": schema,
+        "status": status,
+        "tags": tags,
+        "related_decisions": [render_wikilink(f"consensus/{decision_id}") for decision_id in related_decisions],
+    }
+    return render_frontmatter(frontmatter) + "\n" + f"# {title}\n\n" + body.rstrip() + "\n"
+
+
+def _load_consensus_entries(root: pathlib.Path) -> list[dict[str, object]]:
+    consensus_path = root / ".cowork" / "consensus.jsonl"
+    if not consensus_path.exists():
+        return []
+    entries: list[dict[str, object]] = []
+    for line in consensus_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entries.append(json.loads(line))
+        except Exception:
+            continue
+    return entries
+
+
+def _rebuild_consensus_index(root: pathlib.Path) -> None:
+    consensus_dir = root / ".cowork" / "consensus"
+    note_paths = sorted(
+        [path for path in consensus_dir.glob("*.md") if path.name != "Index.md"],
+        key=lambda path: path.name,
+    )
+    lines = ["# Consensus Index", ""]
+    for note_path in note_paths:
+        text = note_path.read_text(encoding="utf-8")
+        frontmatter, body = _split_frontmatter(text)
+        decision_id = frontmatter.get("decision_id", note_path.stem)
+        first_decision_line = next(
+            (line.removeprefix("- Decision: ").strip() for line in body.splitlines() if line.startswith("- Decision: ")),
+            "",
+        )
+        confidence = frontmatter.get("confidence", "")
+        suffix = f" (Confidence: {confidence})" if confidence else ""
+        lines.append(f"- {render_wikilink(f'consensus/{decision_id}')} {first_decision_line}{suffix}".rstrip())
+    (consensus_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _rebuild_notes_index(root: pathlib.Path) -> None:
+    notes_dir = root / ".cowork" / "notes"
+    note_paths = sorted(
+        [path for path in notes_dir.glob("*.md") if path.name != "Index.md"],
+        key=lambda path: path.name,
+    )
+    lines = ["# Notes Index", ""]
+    for note_path in note_paths:
+        text = note_path.read_text(encoding="utf-8")
+        frontmatter, body = _split_frontmatter(text)
+        title = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), note_path.stem)
+        schema = frontmatter.get("schema", "")
+        status = frontmatter.get("status", "")
+        suffix_parts = [part for part in (schema, status) if part]
+        suffix = f" ({', '.join(suffix_parts)})" if suffix_parts else ""
+        lines.append(f"- {render_wikilink(f'notes/{note_path.stem}')} {title}{suffix}".rstrip())
+    (notes_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _rebuild_vault_index(root: pathlib.Path) -> None:
+    sessions_dir = root / ".cowork" / "sessions"
+    latest_session = next(iter(sorted(sessions_dir.glob("*.md"), key=lambda path: path.name, reverse=True)), None)
+    lines = [
+        "# Cowork Vault",
+        "",
+        f"- {render_wikilink('sessions/' + latest_session.stem)}" if latest_session else "- Latest Session: _None yet_",
+        f"- {render_wikilink('consensus/Index')}",
+        f"- {render_wikilink('notes/Index')}",
+        f"- {render_wikilink('VISION.md')}",
+        f"- {render_wikilink('AGENTS.md')}",
+        f"- {render_wikilink('templates/')}",
+    ]
+    if latest_session:
+        lines.append(f"")
+        lines.append(f"Current entry point: {render_wikilink(f'sessions/{latest_session.stem}')}")
+    (root / ".cowork" / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def write_evergreen_note(
+    note_id: str,
+    title: str,
+    body: str,
+    schema: str = "pattern",
+    status: str = "draft",
+    tags: list[str] | None = None,
+    related_decisions: list[str] | None = None,
+    project_root: str | pathlib.Path | None = None,
+) -> pathlib.Path:
+    root = ensure_cowork_init(project_root)
+    tags = tags or []
+    related_decisions = related_decisions or []
+    notes_dir = root / ".cowork" / "notes"
+    note_path = notes_dir / f"{note_id}.md"
+    note_path.write_text(
+        _render_evergreen_note(
+            note_id=note_id,
+            title=title,
+            body=body,
+            schema=schema,
+            status=status,
+            tags=tags,
+            related_decisions=related_decisions,
+        ),
+        encoding="utf-8",
+    )
+    _rebuild_notes_index(root)
+    _rebuild_vault_index(root)
+    return note_path
+
+
 def log_session(
     schema: str,
     transcript: str,
@@ -178,14 +440,8 @@ def log_session(
     artifacts: dict[str, str] | None = None,
     project_root: str | pathlib.Path | None = None,
 ) -> str:
-    """
-    Log a coworker session to .cowork/history/.
-    Returns the session ID.
-    """
+    """Log a coworker session to the note-first .cowork/ layout and return its session ID."""
     root = ensure_cowork_init(project_root)
-    history_dir = root / ".cowork" / "history"
-    history_dir.mkdir(exist_ok=True)
-
     ts = datetime.datetime.now().strftime("%Y-%m-%d-%H%M")
     
     # Generate a unique hash for the session
@@ -193,8 +449,6 @@ def log_session(
     session_hash = hashlib.sha256(content_to_hash.encode()).hexdigest()[:6]
     
     session_id = f"{ts}-{schema}-{session_hash}"
-    session_dir = history_dir / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
 
     # Capture config hash for staleness detection
     config_path = root / ".cowork" / "config.json"
@@ -202,7 +456,6 @@ def log_session(
     if config_path.exists():
         config_hash = hashlib.sha256(config_path.read_bytes()).hexdigest()[:8]
 
-    # Write state.json
     full_state = {
         "id": session_id,
         "timestamp": datetime.datetime.now().isoformat(),
@@ -210,21 +463,23 @@ def log_session(
         "config_hash": config_hash,
         **state
     }
-    with open(session_dir / "state.json", "w", encoding="utf-8") as f:
-        json.dump(full_state, f, indent=2)
 
-    # Write transcript.md
-    transcript_path = session_dir / "transcript.md"
-    header = f"# Session: {session_id}\n\n- Date: {ts}\n- Schema: {schema}\n\n---\n\n"
-    transcript_path.write_text(header + transcript, encoding="utf-8")
+    # Write note-first session markdown for Obsidian-style workflows.
+    sessions_dir = root / ".cowork" / "sessions"
+    session_note_path = sessions_dir / f"{session_id}.md"
+    session_note_path.write_text(
+        _render_session_note(full_state, transcript, session_id),
+        encoding="utf-8",
+    )
 
     # Write artifacts
     if artifacts:
-        art_dir = session_dir / "artifacts"
-        art_dir.mkdir(exist_ok=True)
+        note_art_dir = root / ".cowork" / "artifacts" / session_id
+        note_art_dir.mkdir(parents=True, exist_ok=True)
         for name, content in artifacts.items():
-            (art_dir / name).write_text(content, encoding="utf-8")
+            (note_art_dir / name).write_text(content, encoding="utf-8")
 
+    _rebuild_vault_index(root)
     return session_id
 
 
@@ -246,11 +501,99 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
     with open(consensus_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
+    consensus_dir = root / ".cowork" / "consensus"
+    note_path = consensus_dir / f"{decision_id}.md"
+    note_path.write_text(_render_consensus_note(entry), encoding="utf-8")
+    _rebuild_consensus_index(root)
+    _rebuild_vault_index(root)
+
+
+def validate_consensus_note_against_ledger(
+    decision_id: str,
+    project_root: str | pathlib.Path | None = None,
+) -> bool:
+    root = ensure_cowork_init(project_root)
+    entries = _load_consensus_entries(root)
+    entry = next((item for item in reversed(entries) if str(item.get("id")) == decision_id), None)
+    if entry is None:
+        return False
+    note_path = root / ".cowork" / "consensus" / f"{decision_id}.md"
+    if not note_path.exists():
+        return False
+    expected = _render_consensus_note(entry)
+    actual = note_path.read_text(encoding="utf-8")
+    return actual == expected
+
+
+def migrate_history_to_sessions(
+    project_root: str | pathlib.Path | None = None,
+) -> list[str]:
+    root = ensure_cowork_init(project_root)
+    history_dir = root / ".cowork" / "history"
+    if not history_dir.exists():
+        return []
+    sessions_dir = root / ".cowork" / "sessions"
+    migrated: list[str] = []
+    for session_dir in sorted([path for path in history_dir.iterdir() if path.is_dir()], key=lambda p: p.name):
+        state_path = session_dir / "state.json"
+        transcript_path = session_dir / "transcript.md"
+        if not state_path.exists() or not transcript_path.exists():
+            continue
+        try:
+            full_state = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        session_id = str(full_state.get("id") or session_dir.name)
+        note_path = sessions_dir / f"{session_id}.md"
+        body = strip_thought_blocks(transcript_path.read_text(encoding="utf-8"))
+        note_path.write_text(_render_session_note(full_state, body, session_id), encoding="utf-8")
+        legacy_artifacts = session_dir / "artifacts"
+        if legacy_artifacts.exists():
+            target_artifacts = root / ".cowork" / "artifacts" / session_id
+            target_artifacts.mkdir(parents=True, exist_ok=True)
+            for artifact in legacy_artifacts.iterdir():
+                if artifact.is_file():
+                    shutil.copy2(artifact, target_artifacts / artifact.name)
+        shutil.rmtree(session_dir)
+        migrated.append(session_id)
+    return migrated
+
+
+def _iter_session_note_paths(root: pathlib.Path) -> list[pathlib.Path]:
+    sessions_dir = root / ".cowork" / "sessions"
+    if sessions_dir.exists():
+        notes = sorted(sessions_dir.glob("*.md"), key=lambda p: p.name, reverse=True)
+        if notes:
+            return notes
+    return []
+
 
 def get_recent_history(limit: int = 1, schema: str | None = None) -> str:
     """Read the latest session transcripts for recall. Reduced limit to prevent context bloat."""
     try:
         root = find_project_root()
+        note_paths = _iter_session_note_paths(root)
+        if note_paths:
+            blocks = []
+            count = 0
+            for note_path in note_paths:
+                if count >= limit:
+                    break
+                frontmatter, body = _split_frontmatter(note_path.read_text(encoding="utf-8"))
+                if schema and frontmatter.get("schema") != schema:
+                    continue
+                content = strip_thought_blocks(body)
+                if len(content) > 2000:
+                    content = content[:2000] + "\n... [TRANSCRIPT TRUNCATED FOR CONTEXT SPACE] ..."
+                blocks.append(
+                    f"<previous_session id='{frontmatter.get('id', note_path.stem)}' schema='{frontmatter.get('schema', '')}'>\n"
+                    f"{content.strip()}\n"
+                    f"</previous_session>"
+                )
+                count += 1
+            if blocks:
+                return f"<recent_history>\n" + "\n\n".join(blocks) + "\n</recent_history>\n\n"
+
         history_dir = root / ".cowork" / "history"
         if not history_dir.exists():
             return ""
@@ -301,6 +644,73 @@ def get_recent_history(limit: int = 1, schema: str | None = None) -> str:
         return ""
 
 
+def get_recent_history_text(limit: int = 1, schema: str | None = None) -> str:
+    """Read the latest session transcripts for provider-visible recall without XML wrappers."""
+    try:
+        root = find_project_root()
+        note_paths = _iter_session_note_paths(root)
+        if note_paths:
+            blocks = []
+            count = 0
+            for note_path in note_paths:
+                if count >= limit:
+                    break
+                frontmatter, body = _split_frontmatter(note_path.read_text(encoding="utf-8"))
+                if schema and frontmatter.get("schema") != schema:
+                    continue
+                content = strip_thought_blocks(body).strip()
+                if len(content) > 2000:
+                    content = content[:2000] + "\n... [TRANSCRIPT TRUNCATED FOR CONTEXT SPACE] ..."
+                blocks.append(
+                    f"Previous session {frontmatter.get('id', note_path.stem)} [{frontmatter.get('schema', '')}]:\n"
+                    f"{content}"
+                )
+                count += 1
+            if blocks:
+                return "\n\n".join(blocks)
+
+        history_dir = root / ".cowork" / "history"
+        if not history_dir.exists():
+            return ""
+
+        sessions = sorted(
+            [d for d in history_dir.iterdir() if d.is_dir()],
+            key=lambda d: d.name,
+            reverse=True
+        )
+
+        blocks = []
+        count = 0
+        for session_dir in sessions:
+            if count >= limit:
+                break
+
+            state_path = session_dir / "state.json"
+            transcript_path = session_dir / "transcript.md"
+            if not state_path.exists() or not transcript_path.exists():
+                continue
+
+            with open(state_path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+
+            if schema and state.get("schema") != schema:
+                continue
+
+            content = strip_thought_blocks(transcript_path.read_text(encoding="utf-8")).strip()
+            if len(content) > 2000:
+                content = content[:2000] + "\n... [TRANSCRIPT TRUNCATED FOR CONTEXT SPACE] ..."
+
+            blocks.append(
+                f"Previous session {state.get('id')} [{state.get('schema')}]:\n"
+                f"{content}"
+            )
+            count += 1
+
+        return "\n\n".join(blocks)
+    except Exception:
+        return ""
+
+
 def get_consensus_summary(limit: int = 10) -> str:
     """Read the latest resolved decisions from the consensus ledger."""
     try:
@@ -338,6 +748,37 @@ def get_consensus_summary(limit: int = 10) -> str:
         return ""
 
 
+def get_consensus_summary_text(limit: int = 10) -> str:
+    """Read the latest resolved decisions without XML wrappers."""
+    try:
+        root = find_project_root()
+        consensus_path = root / ".cowork" / "consensus.jsonl"
+        if not consensus_path.exists():
+            return ""
+
+        lines = consensus_path.read_text(encoding="utf-8").strip().splitlines()
+        if not lines:
+            return ""
+
+        recent_lines = lines[-limit:]
+        decisions = []
+        for line in recent_lines:
+            try:
+                data = json.loads(line)
+                decisions.append(
+                    f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
+                )
+            except Exception:
+                continue
+
+        if not decisions:
+            return ""
+
+        return "The following decisions have been previously resolved and must be respected:\n" + "\n".join(decisions)
+    except Exception:
+        return ""
+
+
 def get_coworker_guidelines() -> str:
     """Read the optional .cowork/AGENTS.md file and return it wrapped in XML tags."""
     try:
@@ -358,6 +799,18 @@ def get_coworker_guidelines() -> str:
         return ""
 
 
+def get_coworker_guidelines_text() -> str:
+    """Read the optional .cowork/AGENTS.md file as plain text."""
+    try:
+        root = ensure_cowork_init()
+        agents_path = root / ".cowork" / "AGENTS.md"
+        if not agents_path.exists():
+            return ""
+        return agents_path.read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
 def get_vision_summary() -> str:
     """Read the optional .cowork/VISION.md file."""
     try:
@@ -369,6 +822,58 @@ def get_vision_summary() -> str:
         return f"<product_vision>\n{content}\n</product_vision>\n\n"
     except Exception:
         return ""
+
+
+def render_analysis_prompt(payload: PromptPayload) -> str:
+    parts: list[str] = []
+    if payload.guidelines.strip():
+        parts.extend(["Repository guidelines:", strip_known_structured_tags(payload.guidelines).strip(), ""])
+    if payload.consensus.strip():
+        parts.extend(["Prior decisions:", strip_known_structured_tags(payload.consensus).strip(), ""])
+    if payload.history.strip():
+        parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
+    if payload.vision.strip():
+        parts.extend(["Product vision:", strip_known_structured_tags(payload.vision).strip(), ""])
+    if payload.system.strip():
+        parts.extend([payload.system.strip(), ""])
+
+    if payload.use_attached_files:
+        parts.extend(["Use only the attached files.", ""])
+    else:
+        parts.extend(["Use only the corpus below.", ""])
+        parts.extend(["<corpus>", payload.corpus.rstrip(), "</corpus>", ""])
+
+    parts.append(f"Question: {payload.primary_text}")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def render_generation_prompt(payload: PromptPayload) -> str:
+    parts: list[str] = []
+    if payload.guidelines.strip():
+        parts.extend(["Repository guidelines:", strip_known_structured_tags(payload.guidelines).strip(), ""])
+    if payload.consensus.strip():
+        parts.extend(["Prior decisions:", strip_known_structured_tags(payload.consensus).strip(), ""])
+    if payload.history.strip():
+        parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
+    if payload.system.strip():
+        parts.extend([payload.system.strip(), ""])
+
+    parts.extend(
+        [
+            f"Target path: {payload.target}",
+            "Generate the file contents for that target path.",
+            "Do not call tools. Do not write files yourself.",
+            "Return exactly one block in this format:",
+            "<<<FILE_CONTENT_BEGIN>>>",
+            "<file contents here>",
+            "<<<FILE_CONTENT_END>>>",
+            "",
+        ]
+    )
+    if payload.context:
+        parts.extend(["Reference context:", payload.context.rstrip(), ""])
+    parts.append(f"Write: {payload.primary_text}")
+    return "\n".join(parts).rstrip() + "\n"
 
 
 def get_model_for_role(role: str, provider: str, default: str) -> str:
@@ -693,6 +1198,13 @@ def read_room_state(room_dir: pathlib.Path) -> str:
         return ""
         
     return read_corpus([str(f) for f in turn_files])
+
+
+def write_support_file(base_dir: pathlib.Path, filename: str, content: str) -> pathlib.Path:
+    """Write a support file for provider attachment inside a wrapper temp dir."""
+    path = base_dir / filename
+    path.write_text(content, encoding="utf-8")
+    return path
 
 
 def run_with_preview(

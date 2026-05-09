@@ -14,10 +14,10 @@
   },
   "roles": {
     "ask-gemini": 2,
-    "generate-gemini": 1,
+    "task-gemini": 1,
     "ask-ollama": 1,
-    "generate-ollama": 2,
+    "task-ollama": 2,
     "ask-opencode": 1,
-    "generate-opencode": 1
+    "task-opencode": 1
   }
 }

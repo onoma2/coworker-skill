@@ -25,12 +25,10 @@ try:
         ensure_cowork_init,
         find_skill_root,
         format_result_section,
-        get_consensus_summary,
-        get_coworker_guidelines,
-        get_recent_history,
         get_vision_summary,
         log_session,
         run_with_preview,
+        strip_known_structured_tags,
     )
 except ImportError:
     print("[FATAL ERROR: coworker_lib.py not found]", file=sys.stderr)
@@ -72,9 +70,6 @@ def main() -> int:
         print("[ERROR] .cowork/VISION.md not found. Cannot grill project health.", file=sys.stderr)
         return 1
 
-    guidelines = get_coworker_guidelines()
-    memory = get_consensus_summary() + get_recent_history()
-    
     script_map = {
         "opencode": "ask-opencode.py",
         "goose": "ask-goose.py",
@@ -91,7 +86,7 @@ def main() -> int:
 
     def _worker(name: str) -> tuple[str, int, str, str]:
         helper_script = str(task_scripts / script_map[name])
-        prompt = f"{guidelines}{memory}{vision}\nAnalyze project health against the product_vision above."
+        prompt = f"Product vision:\n{strip_known_structured_tags(vision).strip()}\n\nAnalyze project health against the product vision above."
         
         cmd = ["python3", helper_script, "--paths", *args.paths, "--question", prompt, "--system", GRILL_SYSTEM, "--timeout-sec", str(args.timeout_sec)]
         

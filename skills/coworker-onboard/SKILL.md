@@ -11,7 +11,7 @@ Generate architectural overviews, subsystem explanations, or newcomer guides by 
 
 ## Prerequisites
 - Python 3
-- `coworker-task` helpers (`ask-opencode.py` or `ask-goose.py`) available
+- `coworker-ask` helpers (`ask-opencode.py` or `ask-goose.py`) available
 
 ## When To Use
 - User asks "explain how this subsystem works" or "write an ARCHITECTURE.md for this."

@@ -41,8 +41,12 @@ This repository is dedicated to designing and implementing "coworker skills" tha
 
 ### 3. Modular Skill Contracts
 
-#### [Execution] `coworker-task` (ask / generate)
-- **Input:** Task spec + explicit reference file.
+#### [Discovery] `coworker-ask`
+- **Input:** Narrow question + explicit file set.
+- **Gate (Evidence-First):** Keep the corpus bounded, extract facts with references, and do not collapse infrastructure failures into analytical disagreement.
+
+#### [Execution] `coworker-task` (generate)
+- **Input:** Generation spec + optional explicit reference file.
 - **Gate (Stop-Gate Verification):** Mandate a **Verification Transcript** (commands used + success output). Specifically challenge the latest changes for second-order failures such as race conditions and stale state.
 
 #### [Consensus] `coworker-vote`

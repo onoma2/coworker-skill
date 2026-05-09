@@ -1,13 +1,13 @@
 ---
 name: coworker-task
-description: Offload bulk file reading or boilerplate generation to coworker CLI wrappers backed by opencode or goose. Trigger when analyzing 3+ files, reading large files, or generating repetitive code/docs/tests where direct reading would waste the agent's context.
+description: Offload bounded file generation tasks such as boilerplate, tests, docs, configs, and scaffolding to coworker CLI wrappers backed by opencode, goose, ollama, or gemini.
 disable-model-invocation: true
 ---
 
 # Coworker Task
 
 ## Purpose
-Delegate bounded code or document tasks to `opencode run`, `goose run`, `ollama run`, or `gemini` while keeping the input corpus explicit and reproducible.
+Delegate bounded file generation tasks to `opencode run`, `goose run`, `ollama run`, or `gemini` while keeping the spec and optional reference context explicit and reproducible.
 
 ## Prerequisites
 - Python 3
@@ -23,22 +23,10 @@ Delegate bounded code or document tasks to `opencode run`, `goose run`, `ollama 
 
 ### Trigger Phrases
 Treat short user phrasings like these as direct triggers for this skill:
-- `coworker compare ...`
-- `coworker analyze ...`
-- `coworker read ...`
 - `use coworker-task ...`
-- `have coworker inspect ...`
-
-### Delegate analysis
-Use a coworker analysis helper when asked to analyze, summarize, search, or extract information across multiple files. Refer to the **Workflow** section for the exact commands.
-
-Good use cases:
-- Find one class of bug across several files.
-- Summarize a subsystem flow before targeted edits.
-- Compare a small group of implementations for one behavior.
-- Identify obvious test coverage gaps from source plus tests.
-
-Read files directly instead when exact line-level editing decisions are needed immediately.
+- `have coworker draft ...`
+- `generate with coworker ...`
+- `write tests with coworker ...`
 
 ### Delegate generation
 Use a coworker generation helper when generating boilerplate, tests, configs, docs, or repetitive scaffolding. Refer to the **Workflow** section for the exact commands.
@@ -51,7 +39,7 @@ Good use cases:
 Review the generated output and edit only what needs fixing.
 
 ## Do Not Delegate
-- Tiny tasks where reading locally is cheaper than delegation overhead.
+- Tiny tasks where writing locally is cheaper than delegation overhead.
 - Architectural decisions, debugging strategy, or behavior tradeoffs.
 - Safety-critical, security-critical, or hardware-risky reasoning.
 - Exact patch construction when the next action depends on close local inspection first.
@@ -80,93 +68,58 @@ Verification MUST specifically challenge the **latest changes**:
 - **Grounding Rule**: Every claim in the verification must be grounded in the actual output or tool results. Do not assume older code remains unchanged; verify the current state.
 - **Empty-State Check**: Challenging how the new logic handles empty inputs, nulls, or degraded dependency behavior.
 
-## File Selection Rule
-- If the user asks for coworker analysis or generation but does not provide an explicit file list or reference file, resolve a small bounded file set locally before invoking the wrapper.
+## Context Selection Rule
+- If the user asks for coworker generation but does not provide an explicit reference file, resolve a small bounded context locally before invoking the wrapper.
 - Prefer:
-  - files explicitly named by the user
-  - files matched by the subsystem, feature, or path named in the request
-  - if still ambiguous, 1 to 5 highly relevant files rather than a repo-wide sweep
+  - a style-reference file explicitly named by the user
+  - a nearby file that shows the desired imports, format, or test style
+  - if still ambiguous, 1 highly relevant reference file rather than a repo-wide sweep
 - Do not pass an open-ended repo-wide file set to the coworker wrapper by default.
-- State briefly which files were selected and why when the selection was inferred locally.
+- State briefly which context file was selected and why when the selection was inferred locally.
 
 ## Workflow
-1. Resolve the exact files to analyze or the exact output to generate.
+1. Resolve the exact output to generate.
 2. Write one narrow prompt.
 3. Choose the runner:
    - `opencode` for larger/easier tasks
    - `goose`, `gemini`, or `ollama` for medium/harder tasks
-4. For analysis with `opencode`, run:
+4. For file generation with `opencode`, run:
 
 ```bash
-python3 skills/coworker-task/scripts/ask-opencode.py --paths <files...> --question "<question>" [--dir <working-dir>]
+python3 ../coworker-main/scripts/task-opencode.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--dir <working-dir>]
 ```
 
-5. For analysis with `goose`, run:
+5. For file generation with `goose`, run:
 
 ```bash
-python3 skills/coworker-task/scripts/ask-goose.py --paths <files...> --question "<question>"
+python3 ../coworker-main/scripts/task-goose.py --spec "<what to write>" --target <output-file> [--context <reference-file>]
 ```
 
-6. For file generation with `opencode`, run:
+6. For file generation with `ollama`, run:
 
 ```bash
-python3 ../coworker-main/scripts/generate-opencode.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--dir <working-dir>]
+python3 ../coworker-main/scripts/task-ollama.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
 ```
 
-7. For file generation with `goose`, run:
+7. For file generation with `gemini`, run:
 
 ```bash
-python3 skills/coworker-task/scripts/generate-goose.py --spec "<what to write>" --target <output-file> [--context <reference-file>]
+python3 ../coworker-main/scripts/task-gemini.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
 ```
 
-8. For analysis with `ollama`, run:
-
-```bash
-python3 skills/coworker-task/scripts/ask-ollama.py --paths <files...> --question "<question>" [--model <model>]
-```
-
-9. For file generation with `ollama`, run:
-
-```bash
-python3 skills/coworker-task/scripts/generate-ollama.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
-```
-
-10. For analysis with `gemini`, run:
-
-```bash
-python3 skills/coworker-task/scripts/ask-gemini.py --paths <files...> --question "<question>" [--model <model>]
-```
-
-11. For file generation with `gemini`, run:
-
-```bash
-python3 skills/coworker-task/scripts/generate-gemini.py --spec "<what to write>" --target <output-file> [--context <reference-file>] [--model <model>]
-```
-
-12. Wait for the helper to complete before doing local analysis or implementation.
-13. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
+8. Wait for the helper to complete before doing local analysis or implementation.
+9. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
    - **RED**: If it fails, treat as a task failure.
    - **GREEN**: If it passes, proceed to synthesis.
-14. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
+10. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
 
 ## Workflow Pattern
-
-### Bulk analysis plus local reasoning
-Phase 1: coworker gathers data.
-
-```bash
-python3 skills/coworker-task/scripts/ask-opencode.py \
-  --paths file1 file2 file3 \
-  --question "List all unvalidated user inputs with file and line references."
-```
-
-Phase 2: read the summary locally, reason about the findings, then make targeted edits.
 
 ### Boilerplate generation plus local cleanup
 Phase 1: coworker writes the first draft.
 
 ```bash
-python3 skills/coworker-task/scripts/generate-goose.py \
+python3 ../coworker-main/scripts/task-goose.py \
   --spec "Write pytest tests for the parser module." \
   --context tests/test_existing_style.py \
   --target workbench/test_parser_generated.py
@@ -175,8 +128,7 @@ python3 skills/coworker-task/scripts/generate-goose.py \
 Phase 2: review, trim, and integrate only the parts that are actually useful.
 
 ## Notes
-- The analysis helper now prefers `opencode run --file` attachments so the prompt stays small; `--inline-corpus` remains available when numbered inline context is needed.
-- The helper scripts only send the files passed via `--paths` or `--context`; they do not let `opencode` wander the repo on its own.
+- The helper scripts only send the spec plus any explicit `--context`; they do not let `opencode` wander the repo on its own.
 - The generation helper writes one explicit target file and is intended for manual invocation only.
 - The Goose helpers use one-shot `goose run --no-session -q --system ... --text ...` calls and inline the provided corpus or reference file into the prompt.
 - Known local CLI failures such as log-file creation errors, local DB checkpoint errors, or similar permission problems should be treated as retry-with-escalation cases, not as task-level failures.

@@ -15,14 +15,16 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    PromptPayload,
     build_provider_result,
     build_goose_env,
     ensure_binary,
-    get_consensus_summary,
-    get_coworker_guidelines,
+    get_consensus_summary_text,
+    get_coworker_guidelines_text,
     get_model_for_role,
-    get_recent_history,
+    get_recent_history_text,
     read_corpus,
+    render_analysis_prompt,
     resolve_text_input,
     run_with_preview,
     strip_thought_blocks,
@@ -38,15 +40,6 @@ DEFAULT_SYSTEM = (
     "NEVER begin with conversational filler like 'Here is the analysis'. "
     "Start immediately with the first bullet point."
 )
-
-
-def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "", memory: str = "") -> str:
-    return (
-        f"{guidelines}{memory}{system}\n\n"
-        "Use only the corpus below.\n\n"
-        f"<corpus>\n{corpus}\n</corpus>\n\n"
-        f"Question: {question}\n"
-    )
 
 
 def main() -> int:
@@ -109,10 +102,18 @@ def main() -> int:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
 
-    guidelines = get_coworker_guidelines()
-    memory = get_consensus_summary() + get_recent_history()
-    corpus = read_corpus(args.paths)
-    prompt = _build_prompt(corpus, args.question, args.system, guidelines, memory)
+    prompt = render_analysis_prompt(
+        PromptPayload(
+            mode="analysis",
+            primary_text=args.question,
+            system=args.system,
+            corpus=read_corpus(args.paths),
+            guidelines=get_coworker_guidelines_text(),
+            consensus=get_consensus_summary_text(),
+            history=get_recent_history_text(),
+            use_attached_files=False,
+        )
+    )
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(

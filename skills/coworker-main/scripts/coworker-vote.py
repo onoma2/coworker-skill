@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -25,11 +26,9 @@ if str(lib_dir) not in sys.path:
 try:
     from coworker_lib import (
         WAIT_BANNER,
+        build_provider_result,
         find_skill_root,
         format_result_section,
-        get_consensus_summary,
-        get_coworker_guidelines,
-        get_recent_history,
         log_session,
         parse_structured_tags,
         run_with_preview,
@@ -65,10 +64,6 @@ def main() -> int:
     skill_root = find_skill_root()
     task_scripts = skill_root / "coworker-main" / "scripts"
     
-    guidelines = get_coworker_guidelines()
-    memory = get_consensus_summary() + get_recent_history()
-    prompt = f"{guidelines}{memory}Proposal: {args.proposal}\n"
-
     # Define commands
     commands = {}
     if "opencode" in args.providers:
@@ -83,47 +78,106 @@ def main() -> int:
     print_lock = threading.Lock()
     results = {}
 
-    def _worker(name: str, cmd: list[str]) -> tuple[str, int, str, str]:
-        rc, out, err, _, _ = run_with_preview(
-            cmd, env_bundle=None, timeout_sec=args.timeout_sec, preview_lines=5,
-            cwd=os.getcwd(), print_lock=print_lock,
-            stdout_preview_label=f"[{name}] ", wait_banner=WAIT_BANNER
-        )
-        return name, rc, out, err
+    def _worker(name: str, cmd: list[str]) -> tuple[str, object]:
+        try:
+            rc, out, err, _, _ = run_with_preview(
+                cmd, env_bundle=None, timeout_sec=args.timeout_sec, preview_lines=5,
+                cwd=os.getcwd(), print_lock=print_lock,
+                stdout_preview_label=f"[{name}] ", wait_banner=WAIT_BANNER
+            )
+            return name, build_provider_result(name.lower(), rc, out, err)
+        except subprocess.TimeoutExpired:
+            return name, {
+                "status": "failure",
+                "failure_kind": "timeout",
+                "returncode": 124,
+                "stdout": "",
+                "stderr": f"[TIMEOUT ERROR: {name.lower()} did not return within {args.timeout_sec} seconds.]",
+            }
 
     print(f"=== VOTE: {args.proposal} ===", file=sys.stderr)
     with ThreadPoolExecutor(max_workers=len(commands)) as executor:
         futures = [executor.submit(_worker, name, cmd) for name, cmd in commands.items()]
         for future in futures:
-            name, rc, out, err = future.result()
-            results[name] = (rc, out, err)
+            name, result = future.result()
+            results[name] = result
 
     # Aggregation
     votes = []
+    provider_failures = []
     final_transcript = []
-    for name, (rc, out, err) in results.items():
+    for name, result in results.items():
+        if isinstance(result, dict):
+            provider_failures.append(
+                {
+                    "name": name,
+                    "failure_kind": result["failure_kind"],
+                    "status": result["status"],
+                }
+            )
+            final_transcript.append(
+                format_result_section(
+                    name,
+                    result["returncode"],
+                    result["stdout"],
+                    result["stderr"],
+                    failure_kind=result["failure_kind"],
+                )
+            )
+            continue
+
+        rc = result.returncode
+        out = result.stdout
+        err = result.stderr
         vote_val = parse_structured_tags(out, "vote")
         conf_val = parse_structured_tags(out, "confidence")
-        
+
+        final_transcript.append(
+            format_result_section(
+                name,
+                rc,
+                out,
+                err,
+                failure_kind=result.failure_kind,
+            )
+        )
+
+        if not result.ok:
+            provider_failures.append(
+                {
+                    "name": name,
+                    "failure_kind": result.failure_kind or "runtime",
+                    "status": "failure",
+                }
+            )
+            continue
+
         try:
             confidence = float(conf_val) if conf_val else 0.0
         except ValueError:
             confidence = 0.0
-            
+
         votes.append({"name": name, "vote": vote_val, "confidence": confidence})
-        final_transcript.append(format_result_section(name, rc, out, err))
 
     # Tally
     approves = [v for v in votes if v["vote"] == "APPROVE"]
     rejects = [v for v in votes if v["vote"] == "REJECT"]
-    
+
     avg_conf = sum(v["confidence"] for v in votes) / len(votes) if votes else 0.0
-    outcome = "APPROVED" if len(approves) > len(rejects) else "REJECTED"
-    if len(approves) == len(rejects): outcome = "NO CONSENSUS (TIE)"
+    if not votes:
+        outcome = "NO CONSENSUS (NO USABLE BALLOTS)"
+    elif len(approves) > len(rejects):
+        outcome = "APPROVED"
+    elif len(rejects) > len(approves):
+        outcome = "REJECTED"
+    else:
+        outcome = "NO CONSENSUS (TIE)"
 
     print("\n=== VOTE TALLY ===")
     for v in votes:
         print(f"- {v['name']}: {v['vote']} (Confidence: {v['confidence']})")
+    for failure in provider_failures:
+        print(f"- {failure['name']}: {failure['failure_kind'].upper()} (status: {failure['status']})")
     print(f"\nOUTCOME: {outcome}")
     print(f"AVERAGE CONFIDENCE: {avg_conf:.1f}%")
 
@@ -135,7 +189,8 @@ def main() -> int:
             "proposal": args.proposal,
             "outcome": outcome,
             "avg_confidence": avg_conf,
-            "votes": votes
+            "votes": votes,
+            "provider_failures": provider_failures,
         }
     )
 

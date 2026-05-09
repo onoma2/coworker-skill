@@ -12,7 +12,7 @@ This directory contains the shared library (`coworker_lib.py`) and the executabl
 ## Structure
 - `coworker_lib.py`: Shared logic for project discovery, config loading, and subprocess execution.
 - `ask-*.py`: Analysis wrappers for Gemini, Ollama, Opencode, and Goose.
-- `generate-*.py`: Boilerplate generation wrappers.
+- `task-*.py`: Boilerplate generation wrappers.
 - `brainstorm-coworkers.py`: Orchestrator for parallel multi-provider brainstorming.
 
 ## Installation

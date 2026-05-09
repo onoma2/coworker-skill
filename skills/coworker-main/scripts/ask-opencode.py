@@ -14,6 +14,7 @@ available via --inline-corpus if the provider's file attachment logic fails.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import os
 import pathlib
 import subprocess
@@ -26,18 +27,22 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    PromptPayload,
     build_provider_result,
     build_opencode_env,
+    deserialize_prompt_payload,
     ensure_binary,
-    get_consensus_summary,
-    get_coworker_guidelines,
+    get_consensus_summary_text,
+    get_coworker_guidelines_text,
     get_model_for_role,
-    get_recent_history,
+    get_recent_history_text,
     read_corpus,
+    render_analysis_prompt,
     resolve_text_input,
     run_with_preview,
     strip_thought_blocks,
     validate_existing_paths,
+    write_support_file,
 )
 
 
@@ -53,15 +58,6 @@ DEFAULT_SYSTEM = (
 DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("ask-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
 
 
-def _build_prompt(corpus: str, question: str, system: str, guidelines: str = "", memory: str = "") -> str:
-    return (
-        f"{guidelines}{memory}{system}\n\n"
-        "Use only the corpus below.\n\n"
-        f"<corpus>\n{corpus}\n</corpus>\n\n"
-        f"Question: {question}\n"
-    )
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -71,6 +67,10 @@ def main() -> int:
         )
     )
     parser.add_argument("--paths", nargs="+", required=True, help="Files to read")
+    parser.add_argument(
+        "--payload-json",
+        help="Base64-encoded PromptPayload override. Mutually exclusive with --question and --question-file.",
+    )
     parser.add_argument("--question", help="What to extract or answer")
     parser.add_argument(
         "--question-file",
@@ -127,40 +127,78 @@ def main() -> int:
         return 127
     try:
         args.paths = validate_existing_paths(args.paths)
-        args.question = resolve_text_input(
-            [args.question, args.question_text],
-            args.question_file,
-            direct_flag="--question",
-            file_flag="--question-file",
-        )
+        if args.payload_json:
+            if args.question or args.question_text or args.question_file:
+                raise ValueError("--payload-json cannot be combined with --question, positional question text, or --question-file")
+            payload = deserialize_prompt_payload(args.payload_json)
+        else:
+            args.question = resolve_text_input(
+                [args.question, args.question_text],
+                args.question_file,
+                direct_flag="--question",
+                file_flag="--question-file",
+            )
+            payload = PromptPayload(
+                mode="analysis",
+                primary_text=args.question,
+                system=args.system,
+                guidelines=get_coworker_guidelines_text(),
+                consensus=get_consensus_summary_text(),
+                history=get_recent_history_text(),
+                use_attached_files=not args.inline_corpus,
+            )
     except (ValueError, OSError) as exc:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
 
-    guidelines = get_coworker_guidelines()
-    memory = get_consensus_summary() + get_recent_history()
+    env_bundle = build_opencode_env("opencode")
     cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
 
-    if args.inline_corpus:
-        corpus = read_corpus(args.paths)
-        prompt = _build_prompt(corpus, args.question, args.system, guidelines, memory)
-    else:
+    if payload.use_attached_files:
+        support_lines = []
+        if payload.system.strip():
+            support_lines.extend(["System instructions:", payload.system.strip(), ""])
+        if payload.guidelines.strip():
+            support_lines.extend(["Repository guidelines:", payload.guidelines.strip(), ""])
+        if payload.consensus.strip():
+            support_lines.extend(["Prior decisions:", payload.consensus.strip(), ""])
+        if payload.history.strip():
+            support_lines.extend(["Recent history:", payload.history.strip(), ""])
+        support_lines.extend(
+            [
+                "Question:",
+                payload.primary_text.strip(),
+                "",
+                "Use only the attached files when answering.",
+            ]
+        )
+        support_path = write_support_file(
+            env_bundle.base_dir,
+            "coworker-opencode-analysis.md",
+            "\n".join(support_lines).rstrip() + "\n",
+        )
         prompt = (
-            f"{guidelines}{memory}{args.system}\n\n"
-            "Use only the attached files.\n\n"
-            f"Question: {args.question}\n"
+            "Answer the question using only the attached files. "
+            f"Question: {payload.primary_text}"
         )
         for path in args.paths:
             cmd.extend(["--file", path])
+        cmd.extend(["--file", str(support_path)])
+    else:
+        if not payload.corpus:
+            payload = replace(payload, corpus=read_corpus(args.paths))
+        prompt = render_analysis_prompt(payload)
 
     if args.pure:
         cmd.append("--pure")
+    if payload.use_attached_files:
+        cmd.append("--")
     cmd.append(prompt)
 
     try:
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
             cmd,
-            env_bundle=build_opencode_env("opencode"),
+            env_bundle=env_bundle,
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
             wait_banner=WAIT_BANNER,

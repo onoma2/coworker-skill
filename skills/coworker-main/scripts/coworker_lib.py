@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import yaml
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
 from typing import Any, Callable, Iterable
@@ -93,6 +93,227 @@ class PromptPayload:
     vision: str = ""
     autonomous_context: str = ""
     use_attached_files: bool = False
+
+
+class CoworkBackgroundPool:
+    _instance: "CoworkBackgroundPool | None" = None
+    _instance_lock = threading.Lock()
+
+    def __new__(cls, max_workers: int = 2, thread_name_prefix: str = "cowork-bg") -> "CoworkBackgroundPool":
+        if cls._instance is not None:
+            return cls._instance
+        with cls._instance_lock:
+            if cls._instance is None:
+                instance = super().__new__(cls)
+                instance._init_singleton(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+                cls._instance = instance
+        return cls._instance
+
+    def _init_singleton(self, max_workers: int, thread_name_prefix: str) -> None:
+        self._executor = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix=thread_name_prefix,
+        )
+        self._shutdown = False
+        self._state_lock = threading.Lock()
+
+    @classmethod
+    def get(cls, max_workers: int = 2, thread_name_prefix: str = "cowork-bg") -> "CoworkBackgroundPool":
+        return cls(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+        with self._state_lock:
+            if self._shutdown:
+                raise RuntimeError("CoworkBackgroundPool has been shut down")
+            return self._executor.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+        with self._state_lock:
+            if self._shutdown:
+                return
+            self._shutdown = True
+            executor = self._executor
+        executor.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+class CoworkWatcher:
+    def __init__(
+        self,
+        vault_dir: str | pathlib.Path,
+        rebuild_fn: Callable[[], Any],
+        *,
+        poll_interval: float = 1.0,
+        debounce_seconds: float = 2.0,
+        background_pool: CoworkBackgroundPool | None = None,
+    ) -> None:
+        self.vault_dir = pathlib.Path(vault_dir)
+        self._rebuild_fn = rebuild_fn
+        self._poll_interval = poll_interval
+        self._debounce_seconds = debounce_seconds
+        self._background_pool = background_pool or CoworkBackgroundPool.get()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._snapshot: dict[str, tuple[int, int]] = {}
+        self._pending_change_at: float | None = None
+        self._last_rebuild_at = 0.0
+        self._rebuild_future: Future | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._snapshot = self._scan()
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                name="cowork-watcher",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self, timeout: float | None = None) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=timeout)
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self._poll_interval):
+            current = self._scan()
+            now = time.monotonic()
+
+            if current != self._snapshot:
+                self._snapshot = current
+                self._pending_change_at = now
+
+            if self._pending_change_at is None:
+                continue
+            if now - self._pending_change_at < self._debounce_seconds:
+                continue
+            if now - self._last_rebuild_at < self._debounce_seconds:
+                continue
+            if self._rebuild_future is not None and not self._rebuild_future.done():
+                continue
+
+            self._pending_change_at = None
+            self._last_rebuild_at = now
+            self._rebuild_future = self._background_pool.submit(self._safe_rebuild)
+
+    def _safe_rebuild(self) -> None:
+        try:
+            self._rebuild_fn()
+        finally:
+            with self._lock:
+                self._snapshot = self._scan()
+
+    def _scan(self) -> dict[str, tuple[int, int]]:
+        snapshot: dict[str, tuple[int, int]] = {}
+        if not self.vault_dir.exists():
+            return snapshot
+
+        for path in self.vault_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            if path.name.startswith("."):
+                continue
+            if path.suffix == ".tmp":
+                continue
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue
+            snapshot[str(path.relative_to(self.vault_dir))] = (stat.st_mtime_ns, stat.st_size)
+        return snapshot
+
+
+class VaultWatchdog:
+    def __init__(
+        self,
+        gaps_path: str | pathlib.Path,
+        *,
+        silent_after_seconds: float = 60.0,
+        poll_interval: float = 5.0,
+        time_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self.gaps_path = pathlib.Path(gaps_path)
+        self.silent_after_seconds = silent_after_seconds
+        self.poll_interval = poll_interval
+        self._time_fn = time_fn or time.time
+        self._heartbeats: dict[str, float] = {}
+        self._flagged_workers: set[str] = set()
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                name="vault-watchdog",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def stop(self, timeout: float | None = None) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=timeout)
+
+    def heartbeat(self, worker_id: str, *, ts: float | None = None) -> None:
+        now = self._time_fn() if ts is None else ts
+        with self._lock:
+            self._heartbeats[worker_id] = now
+            self._flagged_workers.discard(worker_id)
+
+    def unregister(self, worker_id: str) -> None:
+        with self._lock:
+            self._heartbeats.pop(worker_id, None)
+            self._flagged_workers.discard(worker_id)
+
+    def snapshot(self) -> dict[str, float]:
+        with self._lock:
+            return dict(self._heartbeats)
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self.poll_interval):
+            self._check_workers()
+
+    def _check_workers(self) -> None:
+        now = self._time_fn()
+        gaps: list[dict[str, Any]] = []
+
+        with self._lock:
+            for worker_id, last_seen in self._heartbeats.items():
+                if worker_id in self._flagged_workers:
+                    continue
+                age = now - last_seen
+                if age < self.silent_after_seconds:
+                    continue
+                self._flagged_workers.add(worker_id)
+                gaps.append(
+                    {
+                        "kind": "critical_gap",
+                        "worker_id": worker_id,
+                        "reason": "silent_worker",
+                        "severity": "critical",
+                        "last_heartbeat": last_seen,
+                        "detected_at": now,
+                        "silence_seconds": age,
+                    }
+                )
+
+        for gap in gaps:
+            self._append_gap(gap)
+
+    def _append_gap(self, gap: dict[str, Any]) -> None:
+        self.gaps_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.gaps_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(gap, sort_keys=True) + "\n")
 
 
 @dataclass
@@ -906,8 +1127,10 @@ def write_evergreen_note(
         encoding="utf-8",
     )
     CoworkSearch(root).index_note(f"notes/{note_id}", body)
-    _rebuild_notes_index(root)
-    _rebuild_vault_index(root)
+    # Offload maintenance to background pool
+    pool = CoworkBackgroundPool.get()
+    pool.submit(_rebuild_notes_index, root)
+    pool.submit(_rebuild_vault_index, root)
     return note_path
 
 
@@ -959,7 +1182,9 @@ def log_session(
         for name, content in artifacts.items():
             (note_art_dir / name).write_text(content, encoding="utf-8")
 
-    _rebuild_vault_index(root)
+    # Offload maintenance to background pool
+    pool = CoworkBackgroundPool.get()
+    pool.submit(_rebuild_vault_index, root)
     return session_id
 
 
@@ -1004,8 +1229,11 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
     consensus_dir = root / ".cowork" / "consensus"
     note_path = consensus_dir / f"{decision_id}.md"
     note_path.write_text(_render_consensus_note(entry), encoding="utf-8")
-    _rebuild_consensus_index(root)
-    _rebuild_vault_index(root)
+    
+    # Offload maintenance to background pool
+    pool = CoworkBackgroundPool.get()
+    pool.submit(_rebuild_consensus_index, root)
+    pool.submit(_rebuild_vault_index, root)
 
 
 def validate_consensus_note_against_ledger(
@@ -1711,7 +1939,7 @@ class CoworkTDDAuditor:
 
         text = note_path.read_text(encoding="utf-8")
         frontmatter, body = _split_frontmatter(text)
-        
+
         if frontmatter.get("schema") != "task":
             return []
 
@@ -1729,8 +1957,32 @@ class CoworkTDDAuditor:
                 "path": str(note_path.relative_to(self.root)),
                 "description": f"Session {session_id} generated code but lacks a Verification Transcript."
             }]
-        
         return []
+
+    def audit_all_sessions(self) -> list[dict]:
+        """Audit all sessions in the vault."""
+        sessions_dir = self.root / ".cowork" / "sessions"
+        if not sessions_dir.exists():
+            return []
+
+        gaps = []
+        registry = CoworkGapRegistry(self.root)
+        for note_path in sessions_dir.glob("*.md"):
+            if note_path.name == "Index.md":
+                continue
+            session_id = note_path.stem
+            session_gaps = self.audit_session(session_id)
+            for sg in session_gaps:
+                registry.record_gap(
+                    path=sg["path"],
+                    gap_type=sg["gap_type"],
+                    severity=sg["severity"],
+                    session_id=session_id,
+                    description=sg["description"]
+                )
+                gaps.append(sg)
+        return gaps
+
 
 
 class WorktreeManager:
@@ -2128,6 +2380,7 @@ class SwarmOrchestrator:
             "goose": "ask-goose.py",
             "ollama": "ask-ollama.py",
             "gemini": "ask-gemini.py",
+            "codex": "ask-codex.py",
         }
         # Explicitly map 'master' and 'synthesizer' to their resolved scripts
         self._script_map["master"] = self._script_map.get(self.master_provider, "ask-gemini.py")

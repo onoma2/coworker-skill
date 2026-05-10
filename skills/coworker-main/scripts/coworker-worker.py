@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""
+Background maintenance worker for the coworker ecosystem.
+
+<verification_command>python3 skills/coworker-main/scripts/coworker-worker.py status</verification_command>
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+
+SCRIPT_PATH = Path(__file__).resolve()
+SCRIPT_DIR = SCRIPT_PATH.parent
+REPO_ROOT = SCRIPT_DIR.parents[2]
+COWORK_DIR = REPO_ROOT / ".cowork"
+PIDFILE = COWORK_DIR / "worker.pid"
+STOPFILE = COWORK_DIR / "worker.stop"
+LOGFILE = COWORK_DIR / "worker.log"
+
+
+def _ensure_cowork_dir() -> None:
+    COWORK_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _load_coworker_lib() -> Any:
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    import coworker_lib
+    return coworker_lib
+
+
+def _read_pid() -> int | None:
+    try:
+        raw = PIDFILE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _write_pid(pid: int) -> None:
+    _ensure_cowork_dir()
+    PIDFILE.write_text(f"{pid}\n", encoding="utf-8")
+
+
+def _clear_pid() -> None:
+    try:
+        PIDFILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _write_stop_signal() -> None:
+    _ensure_cowork_dir()
+    STOPFILE.write_text("stop\n", encoding="utf-8")
+
+
+def _clear_stop_signal() -> None:
+    try:
+        STOPFILE.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _resolve_attr(module: Any, *names: str) -> Any:
+    for name in names:
+        if hasattr(module, name):
+            return getattr(module, name)
+    return None
+
+
+def _call_best_effort(target: Any, *method_names: str, **kwargs: Any) -> Any:
+    for name in method_names:
+        method = getattr(target, name, None)
+        if callable(method):
+            return method(**kwargs) if kwargs else method()
+    raise AttributeError(f"No compatible method found on {target!r}")
+
+
+def _construct_if_possible(factory: Any, **kwargs: Any) -> Any:
+    if factory is None:
+        return None
+    if callable(factory):
+        try:
+            return factory(**kwargs)
+        except TypeError:
+            return factory
+    return factory
+
+
+def _run_indexing(lib: Any) -> None:
+    # Explicitly call _rebuild_vault_index if available
+    rebuild = getattr(lib, "_rebuild_vault_index", None)
+    if callable(rebuild):
+        root = getattr(lib, "find_project_root")()
+        rebuild(root)
+        return
+
+    raise RuntimeError("No indexing entrypoint found in coworker_lib.py")
+
+
+def _run_tdd_audit(lib: Any) -> None:
+    audit_class = getattr(lib, "CoworkTDDAuditor", None)
+    if audit_class:
+        root = getattr(lib, "find_project_root")()
+        auditor = audit_class(root)
+        auditor.audit_all_sessions()
+        return
+
+    raise RuntimeError("No TDDAuditor found in coworker_lib.py")
+
+
+def _watch_loop(poll_interval: float = 5.0) -> int:
+    _ensure_cowork_dir()
+    _clear_stop_signal()
+    _write_pid(os.getpid())
+
+    lib = _load_coworker_lib()
+    root = lib.find_project_root()
+    
+    # Initialize background maintenance classes
+    watcher_class = lib.CoworkWatcher
+    watchdog_class = lib.VaultWatchdog
+    
+    # Setup watcher to rebuild on change
+    watcher = watcher_class(
+        vault_dir=root / ".cowork",
+        rebuild_fn=lambda: lib._rebuild_vault_index(root)
+    )
+    
+    # Setup watchdog to monitor worker activity
+    watchdog = watchdog_class(
+        gaps_path=root / ".cowork" / "gaps.jsonl"
+    )
+
+    print(f"Worker {os.getpid()} starting maintenance loops...", file=sys.stderr)
+    watcher.start()
+    watchdog.start()
+
+    try:
+        while True:
+            if STOPFILE.exists():
+                print("Stop signal detected.", file=sys.stderr)
+                break
+            
+            # Record a heartbeat for the main worker process
+            watchdog.heartbeat("main-worker")
+            
+            # Periodic background TDD Audit
+            try:
+                auditor = lib.CoworkTDDAuditor(root)
+                auditor.audit_sessions()
+            except Exception as e:
+                print(f"Audit error: {e}", file=sys.stderr)
+                
+            time.sleep(poll_interval)
+    finally:
+        watcher.stop()
+        watchdog.stop()
+        _clear_stop_signal()
+        _clear_pid()
+        
+    return 0
+
+
+def _spawn_background() -> int:
+    _ensure_cowork_dir()
+
+    pid = _read_pid()
+    if pid is not None and _is_pid_alive(pid):
+        print(f"already running: {pid}")
+        return 0
+
+    with LOGFILE.open("ab") as log_handle:
+        # Use subprocess.Popen with start_new_session=True to detach
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT_PATH), "_serve"],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=log_handle,
+            start_new_session=True,
+        )
+
+    _write_pid(proc.pid)
+    print(f"started: {proc.pid}")
+    return 0
+
+
+def _stop_background() -> int:
+    pid = _read_pid()
+    if pid is None:
+        print("not running")
+        return 0
+
+    _write_stop_signal()
+
+    if _is_pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if not _is_pid_alive(pid):
+                break
+            time.sleep(0.1)
+
+        if _is_pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    _clear_pid()
+    print(f"stopped: {pid}")
+    return 0
+
+
+def _status() -> int:
+    pid = _read_pid()
+    if pid is None:
+        print("stopped")
+        return 0
+    if _is_pid_alive(pid):
+        print(f"running: {pid}")
+        return 0
+    print(f"stale pidfile: {pid}")
+    return 1
+
+
+def _oneshot() -> int:
+    lib = _load_coworker_lib()
+    _run_indexing(lib)
+    _run_tdd_audit(lib)
+    print("oneshot complete")
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="coworker-worker")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("start")
+    subparsers.add_parser("stop")
+    subparsers.add_parser("status")
+    subparsers.add_parser("oneshot")
+    subparsers.add_parser("_serve")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "start":
+        return _spawn_background()
+    if args.command == "stop":
+        return _stop_background()
+    if args.command == "status":
+        return _status()
+    if args.command == "oneshot":
+        return _oneshot()
+    if args.command == "_serve":
+        return _watch_loop()
+
+    parser.error(f"unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

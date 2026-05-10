@@ -1925,6 +1925,7 @@ class SwarmOrchestrator:
         paths: list[str],
         autonomous_context: str = "",
         env_bundle: EnvBundle | None = None,
+        cwd: str | pathlib.Path | None = None,
     ) -> tuple[str, int, str, str]:
         """Execute one provider turn and persist to room if successful."""
         helper = self._helper_path(name)
@@ -1935,6 +1936,7 @@ class SwarmOrchestrator:
         if autonomous_context:
             prompt_parts.append(autonomous_context)
         prompt_parts.append(instruction)
+
         prompt = "\n\n".join(prompt_parts)
 
         cmd = [
@@ -1947,13 +1949,15 @@ class SwarmOrchestrator:
         if autonomous_context:
             cmd.extend(["--autonomous-context", autonomous_context])
 
+        _cwd = cwd or os.getcwd()
+
         try:
             rc, out, err, _, _ = run_with_preview(
                 cmd,
                 env_bundle=env_bundle,
                 timeout_sec=self.timeout_sec,
                 preview_lines=self.preview_lines,
-                cwd=os.getcwd(),
+                cwd=_cwd,
                 print_lock=self.print_lock,
                 stdout_preview_label=f"[{name}] ",
                 wait_banner=WAIT_BANNER,

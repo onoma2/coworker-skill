@@ -83,8 +83,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_GEMINI_GENERATE_MODEL", get_model_for_role("task-gemini", "gemini", "gemini-2.5-pro")),
-        help="Gemini model to use (default: gemini-2.5-pro via env var or .cowork/config.json)",
+        default=os.environ.get("COWORKER_GEMINI_GENERATE_MODEL", get_model_for_role("task-gemini", "gemini", "")),
+        help="Gemini model to use (default: use provider's own default or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",
@@ -160,15 +160,14 @@ def main() -> int:
             )
         )
 
+        cmd = [args.gemini_bin]
+        if args.model:
+            cmd.extend(["-m", args.model])
+        cmd.extend(["-p", prompt])
+
         try:
             returncode, out, err, out_head_len, err_head_len = run_with_preview(
-                [
-                    args.gemini_bin,
-                    "-m",
-                    args.model,
-                    "-p",
-                    prompt,
-                ],
+                cmd,
                 env_bundle=build_gemini_env("gemini"),
                 timeout_sec=args.timeout_sec,
                 preview_lines=args.preview_lines,

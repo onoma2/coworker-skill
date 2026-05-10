@@ -84,8 +84,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("task-ollama", "ollama", "minimax-m2.7:cloud")),
-        help="Ollama model to use (default: minimax-m2.7:cloud via env var or .cowork/config.json)",
+        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("task-ollama", "ollama", "")),
+        help="Ollama model to use (default: use provider's own default or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",
@@ -163,14 +163,17 @@ def main() -> int:
 
         env_bundle = build_ollama_env("ollama")
 
+        cmd = [
+            args.ollama_bin,
+            "run",
+        ]
+        if args.model:
+            cmd.append(args.model)
+        cmd.append("--nowordwrap")
+
         try:
             returncode, out, err, out_head_len, err_head_len = run_with_preview(
-                [
-                    args.ollama_bin,
-                    "run",
-                    args.model,
-                    "--nowordwrap",
-                ],
+                cmd,
                 env_bundle=env_bundle,
                 timeout_sec=args.timeout_sec,
                 preview_lines=args.preview_lines,

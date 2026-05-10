@@ -56,7 +56,7 @@ DEFAULT_SYSTEM = (
     "Start immediately with the first bullet point."
 )
 
-DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("ask-opencode", "opencode", "opencode-go/deepseek-v4-flash"))
+DEFAULT_OPENCODE_MODEL = os.environ.get("COWORKER_OPENCODE_MODEL", get_model_for_role("ask-opencode", "opencode", ""))
 
 
 def main() -> int:
@@ -167,7 +167,9 @@ def main() -> int:
         return 2
 
     env_bundle = build_opencode_env("opencode")
-    cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
+    cmd = [args.opencode_bin, "run", "--dir", args.dir]
+    if DEFAULT_OPENCODE_MODEL:
+        cmd.extend(["-m", DEFAULT_OPENCODE_MODEL])
 
     if payload.use_attached_files:
         support_lines = []

@@ -1245,15 +1245,11 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
             "repo_id": str(uuid.uuid4()),
             "master": "gemini",
             "models": {
-                "gemini": {"1": "gemini-2.5-pro", "2": "gemini-2.5-flash"},
-                "ollama": {"1": "deepseek-v4-flash:cloud", "2": "minimax-m2.7:cloud"},
-                "opencode": {"1": "opencode-go/deepseek-v4-flash"}
+                "gemini": {},
+                "ollama": {},
+                "opencode": {}
             },
-            "roles": {
-                "ask-gemini": 2, "task-gemini": 1,
-                "ask-ollama": 1, "task-ollama": 2,
-                "ask-opencode": 1, "task-opencode": 1
-            }
+            "roles": {}
         }
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(default_config, f, indent=2)

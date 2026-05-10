@@ -74,8 +74,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("ask-ollama", "ollama", "deepseek-v4-flash:cloud")),
-        help="Ollama model to use (default: deepseek-v4-flash:cloud via env var or .cowork/config.json)",
+        default=os.environ.get("COWORKER_OLLAMA_MODEL", get_model_for_role("ask-ollama", "ollama", "")),
+        help="Ollama model to use (default: use provider's own default or .cowork/config.json)",
     )
     parser.add_argument(
         "--timeout-sec",
@@ -140,9 +140,10 @@ def main() -> int:
     cmd = [
         args.ollama_bin,
         "run",
-        args.model,
-        "--nowordwrap",
     ]
+    if args.model:
+        cmd.append(args.model)
+    cmd.append("--nowordwrap")
 
     print(WAIT_BANNER, file=sys.stderr)
     proc = subprocess.Popen(

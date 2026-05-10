@@ -236,14 +236,21 @@ def _spawn_background() -> int:
         return 0
 
     with LOGFILE.open("ab") as log_handle:
-        # Use subprocess.Popen with start_new_session=True to detach
+        # Use platform-aware detachment
+        popen_kwargs = {
+            "cwd": str(REPO_ROOT),
+            "stdin": subprocess.DEVNULL,
+            "stdout": log_handle,
+            "stderr": log_handle,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["start_new_session"] = True
+
         proc = subprocess.Popen(
             [sys.executable, str(SCRIPT_PATH), "_serve"],
-            cwd=str(REPO_ROOT),
-            stdin=subprocess.DEVNULL,
-            stdout=log_handle,
-            stderr=log_handle,
-            start_new_session=True,
+            **popen_kwargs
         )
 
     _write_pid(proc.pid)

@@ -37,6 +37,7 @@ from coworker_lib import (
     resolve_text_input,
     run_with_preview,
     safe_file_write,
+    safe_rmtree,
     StaleFileError,
     strip_fences,
     validate_existing_paths,
@@ -173,18 +174,20 @@ def main() -> int:
         prompt_file.write_text(prompt, encoding="utf-8")
 
         # 5. Execute Headless Codex
-        cmd_str = f"{args.codex_bin} exec - < {prompt_file}"
+        # We pass the prompt via stdin_text for universal portability
+        full_cmd = [args.codex_bin, "exec", "-"]
         if model:
-            cmd_str += f" --model {model}"
+            full_cmd.extend(["--model", model])
 
         try:
             returncode, out, err, out_head_len, err_head_len = run_with_preview(
-                ["bash", "-c", cmd_str],
+                full_cmd,
                 env_bundle,
                 args.timeout_sec,
                 args.preview_lines,
                 cwd=os.getcwd(),
-                wait_banner=WAIT_BANNER
+                wait_banner=WAIT_BANNER,
+                stdin_text=prompt
             )
 
             result = build_provider_result(
@@ -230,7 +233,7 @@ def main() -> int:
 
         finally:
             if env_bundle:
-                shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+                safe_rmtree(env_bundle.base_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

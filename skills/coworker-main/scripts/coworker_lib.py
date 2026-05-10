@@ -151,6 +151,75 @@ def visible_text(text: str) -> str:
     return _ANSI_RE.sub("", text).strip()
 
 
+def normalize_path_to_posix(path: str | pathlib.Path) -> str:
+    """Ensure a path string uses forward slashes, regardless of origin OS."""
+    if isinstance(path, pathlib.Path):
+        return path.as_posix()
+    # Handle raw strings by converting to PureWindowsPath first if it looks like one,
+    # or just PurePath and then as_posix.
+    return pathlib.PurePath(str(path).replace("\\", "/")).as_posix()
+
+
+def get_subprocess_platform_flags() -> dict[str, Any]:
+    """Return platform-specific flags for subprocess.Popen."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"preexec_fn": os.setsid}
+
+
+def get_shell_command(cmd: str) -> list[str]:
+    """Wrap a command string in the platform's default shell."""
+    if os.name == "nt":
+        # Check for bash (Git Bash) first as it handles pipes/redirects better
+        bash_path = shutil.which("bash")
+        if bash_path:
+            return [bash_path, "-c", cmd]
+        return ["cmd.exe", "/c", cmd]
+    return ["bash", "-c", cmd]
+
+
+def kill_process_group(proc: subprocess.Popen) -> None:
+    """Platform-aware process group termination."""
+    if proc.poll() is not None:
+        return
+        
+    try:
+        if os.name == "nt":
+            # On Windows, we send CTRL_BREAK_EVENT to the process group.
+            # Requires CREATE_NEW_PROCESS_GROUP flag during Popen.
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            # On POSIX, use os.killpg if we used os.setsid.
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+    except Exception:
+        # Fallback to single process kill
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+def safe_rmtree(path: str | pathlib.Path, ignore_errors: bool = False) -> None:
+    """Robustly delete a directory tree, handling readonly files and Windows junctions."""
+    def _onerror(func, p, exc_info):
+        # If the failure is due to readonly, chmod and retry
+        if not os.access(p, os.W_OK):
+            os.chmod(p, stat.S_IWUSR)
+            func(p)
+        elif not ignore_errors:
+            raise
+
+    if not pathlib.Path(path).exists():
+        return
+
+    try:
+        shutil.rmtree(path, onerror=_onerror if not ignore_errors else None, ignore_errors=ignore_errors)
+    except Exception:
+        if not ignore_errors:
+            raise
+
+
 def strip_known_structured_tags(text: str) -> str:
     return _STRUCTURED_TAG_RE.sub("", text)
 
@@ -429,7 +498,7 @@ def fetch_remote_ledger(remote_url: str, branch: str = "main") -> pathlib.Path:
         ledger_path.write_text(ledger_content, encoding="utf-8")
         return ledger_path
     except Exception as e:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        safe_rmtree(temp_dir, ignore_errors=True)
         raise RuntimeError(f"Failed to fetch remote ledger from {remote_url}: {e}")
 
 
@@ -790,7 +859,7 @@ class CoworkGapRegistry:
         """Append a new gap entry to the ledger."""
         entry = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "path": path,
+            "path": normalize_path_to_posix(path),
             "gap_type": gap_type,
             "severity": severity,
             "session": session_id,
@@ -987,9 +1056,8 @@ def _kill_child(proc: subprocess.Popen[str]) -> None:
         return
     
     try:
-        # 1. Try to kill the entire process group if os.setsid was used
-        pgid = os.getpgid(proc.pid)
-        os.killpg(pgid, signal.SIGTERM)
+        # 1. Platform-aware process group kill
+        kill_process_group(proc)
         
         # 2. Wait briefly for graceful exit
         deadline = time.monotonic() + 2.0
@@ -999,19 +1067,11 @@ def _kill_child(proc: subprocess.Popen[str]) -> None:
             time.sleep(0.1)
             
         # 3. Force kill if still alive
-        os.killpg(pgid, signal.SIGKILL)
-        proc.wait()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
     except Exception:
-        # Fallback to single process kill if pgid fails
-        try:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-        except Exception:
-            pass
+        pass
 
 
 def build_opencode_env(tool_name: str = "opencode") -> EnvBundle:
@@ -1750,7 +1810,7 @@ def migrate_history_to_sessions(
             for artifact in legacy_artifacts.iterdir():
                 if artifact.is_file():
                     shutil.copy2(artifact, target_artifacts / artifact.name)
-        shutil.rmtree(session_dir)
+        safe_rmtree(session_dir)
         migrated.append(session_id)
     return migrated
 
@@ -2639,7 +2699,7 @@ class WorktreeManager:
         if isinstance(wt_path, (str, pathlib.Path)):
             wt_path = pathlib.Path(wt_path)
         if wt_path.exists():
-            shutil.rmtree(wt_path, ignore_errors=True)
+            safe_rmtree(wt_path, ignore_errors=True)
 
     def list_worktrees(self) -> list[dict[str, object]]:
         """Return a list of registered git worktrees."""
@@ -2705,9 +2765,9 @@ class StagingArea:
         new_entry = {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "provider": provider,
-            "patch_path": str(patch_path.relative_to(self.root)),
-            "transcript_path": str(transcript_path.relative_to(self.root)),
-            "files_touched": files_touched,
+            "patch_path": normalize_path_to_posix(patch_path.relative_to(self.root)),
+            "transcript_path": normalize_path_to_posix(transcript_path.relative_to(self.root)),
+            "files_touched": [normalize_path_to_posix(f) for f in files_touched],
         }
         entries.append(new_entry)
         
@@ -2783,7 +2843,7 @@ class ConvergenceEngine:
                 for cmd in commands:
                     try:
                         rc, out, err, _, _ = run_with_preview(
-                            ["bash", "-c", cmd], 
+                            get_shell_command(cmd), 
                             env_bundle=None,
                             preview_lines=5,
                             cwd=wt_path,
@@ -3245,7 +3305,7 @@ def run_with_preview(
         stderr=subprocess.PIPE,
         env=env_bundle.env if env_bundle else os.environ.copy(),
         cwd=str(cwd) if cwd else None,
-        preexec_fn=os.setsid if os.name != "nt" else None,
+        **get_subprocess_platform_flags(),
     )
 
     if stdin_text is not None:
@@ -3369,7 +3429,7 @@ def run_with_preview(
             for signum, handler in previous_handlers.items():
                 signal.signal(signum, handler)
         if env_bundle:
-            shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+            safe_rmtree(env_bundle.base_dir, ignore_errors=True)
 
 
 class CoworkRetrospective:

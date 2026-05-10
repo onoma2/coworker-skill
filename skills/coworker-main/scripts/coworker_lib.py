@@ -1872,6 +1872,7 @@ class SwarmOrchestrator:
         synthesizer: str | None = None,
         rounds: int = 1,
         master_provider: str | None = None,
+        use_worktrees: bool = False,
     ):
         if topology not in ("flat", "star", "mesh"):
             raise ValueError(f"Unknown topology: {topology}")
@@ -1880,6 +1881,7 @@ class SwarmOrchestrator:
         if not providers:
             raise ValueError("At least one provider is required")
 
+        self.root = find_project_root()
         self.providers = providers
         self.topology = topology
         self.room_dir = room_dir
@@ -1888,6 +1890,7 @@ class SwarmOrchestrator:
         self.preview_lines = preview_lines
         self.max_parallel = max_parallel
         self.rounds = rounds
+        self.use_worktrees = use_worktrees
         self.print_lock = threading.Lock()
         self.global_seq = 1
 
@@ -1895,7 +1898,7 @@ class SwarmOrchestrator:
         if master_provider:
             self.master_provider = master_provider
         else:
-            config = load_config()
+            config = load_config(self.root)
             self.master_provider = str(config.get("master", "gemini"))
             
         self.synthesizer = synthesizer if synthesizer != "master" else self.master_provider
@@ -1909,8 +1912,8 @@ class SwarmOrchestrator:
             "gemini": "ask-gemini.py",
         }
         # Explicitly map 'master' and 'synthesizer' to their resolved scripts
-        self._script_map["master"] = self._script_map[self.master_provider]
-        self._script_map["synthesizer"] = self._script_map[self.synthesizer]
+        self._script_map["master"] = self._script_map.get(self.master_provider, "ask-gemini.py")
+        self._script_map["synthesizer"] = self._script_map.get(self.synthesizer, "ask-gemini.py")
 
     def _helper_path(self, name: str) -> str:
         return str(self.task_scripts / self._script_map[name])
@@ -1963,19 +1966,73 @@ class SwarmOrchestrator:
             self.global_seq += 1
         return name, rc, out, err
 
+    def run(
+        self,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+        synthesis_prompt: str | None = None,
+    ) -> dict[str, tuple[int, str, str]]:
+        """Dispatch based on selected topology, optionally using isolated worktrees."""
+        # 1. Setup worktrees if requested
+        provider_cwds = {}
+        wt_manager = None
+        if self.use_worktrees:
+            wt_manager = WorktreeManager(self.root)
+            for provider in self.providers:
+                # Use a unique branch name for each provider's worktree
+                ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                # Ensure name is unique to avoid collision with existing worktrees
+                wt_name = f"swarm-{provider}-{os.getpid()}"
+                branch_name = f"coworker/{wt_name}"
+                try:
+                    wt_path = wt_manager.create(wt_name, branch=branch_name)
+                    provider_cwds[provider] = wt_path
+                except Exception as e:
+                    print(f"[WARNING: failed to create worktree for {provider}: {e}. Falling back to main repo.]", file=sys.stderr)
+            
+            # Synthesizer also needs a worktree if it's not one of the parallel ones
+            if self.topology == "star" and self.synthesizer not in provider_cwds:
+                wt_name = f"swarm-{self.synthesizer}-{os.getpid()}"
+                try:
+                    wt_path = wt_manager.create(wt_name, branch=f"coworker/{wt_name}")
+                    provider_cwds[self.synthesizer] = wt_path
+                except Exception:
+                    pass
+
+        try:
+            if self.topology == "flat":
+                return self.run_flat(instruction, paths, autonomous_context, provider_cwds)
+            elif self.topology == "star":
+                return self.run_star(instruction, paths, autonomous_context, synthesis_prompt, provider_cwds)
+            elif self.topology == "mesh":
+                return self.run_mesh(instruction, paths, autonomous_context, provider_cwds)
+            else:
+                raise ValueError(f"Unsupported topology: {self.topology}")
+        finally:
+            # 2. Cleanup worktrees
+            if wt_manager:
+                for name, wt_path in provider_cwds.items():
+                    try:
+                        wt_manager.remove(wt_path.name)
+                    except Exception as e:
+                        print(f"[WARNING: failed to remove worktree {wt_path.name}: {e}]", file=sys.stderr)
+
     def run_flat(
         self,
         instruction: str,
         paths: list[str],
         autonomous_context: str = "",
+        provider_cwds: dict[str, pathlib.Path] | None = None,
     ) -> dict[str, tuple[int, str, str]]:
         """Parallel execution without room cross-talk."""
         results: dict[str, tuple[int, str, str]] = {}
+        _cwds = provider_cwds or {}
 
         if len(self.providers) > 1 and self.max_parallel > 1:
             with ThreadPoolExecutor(max_workers=min(self.max_parallel, len(self.providers))) as executor:
                 futures = {
-                    executor.submit(self._run_single, name, instruction, paths, autonomous_context): name
+                    executor.submit(self._run_single, name, instruction, paths, autonomous_context, None, _cwds.get(name)): name
                     for name in self.providers
                 }
                 for future in futures:
@@ -1983,7 +2040,7 @@ class SwarmOrchestrator:
                     results[name] = (rc, out, err)
         else:
             for name in self.providers:
-                name, rc, out, err = self._run_single(name, instruction, paths, autonomous_context)
+                name, rc, out, err = self._run_single(name, instruction, paths, autonomous_context, None, _cwds.get(name))
                 results[name] = (rc, out, err)
         return results
 
@@ -1993,31 +2050,56 @@ class SwarmOrchestrator:
         paths: list[str],
         autonomous_context: str = "",
         synthesis_prompt: str | None = None,
+        provider_cwds: dict[str, pathlib.Path] | None = None,
     ) -> dict[str, tuple[int, str, str]]:
         """Parallel leaf execution, then synthesizer turn with room context."""
-        leaf_results = self.run_flat(instruction, paths, autonomous_context)
-        if any(rc != 0 for rc, _, _ in leaf_results.values()):
-            return leaf_results
+        _cwds = provider_cwds or {}
+        
+        # 1. Run leaves (everyone except the synthesizer)
+        leaf_providers = [p for p in self.providers if p != self.synthesizer]
+        results = {}
+        
+        if leaf_providers:
+            if len(leaf_providers) > 1 and self.max_parallel > 1:
+                with ThreadPoolExecutor(max_workers=min(self.max_parallel, len(leaf_providers))) as executor:
+                    futures = {
+                        executor.submit(self._run_single, name, instruction, paths, autonomous_context, None, _cwds.get(name)): name
+                        for name in leaf_providers
+                    }
+                    for future in futures:
+                        name, rc, out, err = future.result()
+                        results[name] = (rc, out, err)
+            else:
+                for name in leaf_providers:
+                    name, rc, out, err = self._run_single(name, instruction, paths, autonomous_context, None, _cwds.get(name))
+                    results[name] = (rc, out, err)
 
+        if any(rc != 0 for rc, _, _ in results.values()):
+            return results
+
+        # 2. Sequential Synthesis
         synth_instruction = synthesis_prompt or (
-            f"Synthesize the following analyses into a single coherent recommendation.\n\n"
-            f"Original question: {instruction}\n\n"
-            "Review the room context containing all provider outputs and produce a unified response."
+            f"Review the results from your leaf coworkers in the room_context.\n\n"
+            f"Original Task: {instruction}\n\n"
+            "Synthesize the consensus or highlight the key points of disagreement."
         )
         name, rc, out, err = self._run_single(
-            self.synthesizer, synth_instruction, paths, autonomous_context
+            self.synthesizer, synth_instruction, paths, autonomous_context, None, _cwds.get(self.synthesizer)
         )
-        leaf_results[self.synthesizer] = (rc, out, err)
-        return leaf_results
+        results[self.synthesizer] = (rc, out, err)
+        return results
 
     def run_mesh(
         self,
         instruction: str,
         paths: list[str],
         autonomous_context: str = "",
+        provider_cwds: dict[str, pathlib.Path] | None = None,
     ) -> dict[str, tuple[int, str, str]]:
         """Sequential rounds where each provider sees all prior turns."""
         results: dict[str, tuple[int, str, str]] = {}
+        _cwds = provider_cwds or {}
+        
         for r in range(1, self.rounds + 1):
             for name in self.providers:
                 round_instruction = (
@@ -2025,24 +2107,11 @@ class SwarmOrchestrator:
                     f"(Mesh round {r}/{self.rounds}) "
                     "Review prior room context and refine or disagree as needed."
                 )
-                n, rc, out, err = self._run_single(name, round_instruction, paths, autonomous_context)
+                n, rc, out, err = self._run_single(name, round_instruction, paths, autonomous_context, None, _cwds.get(name))
                 results[n] = (rc, out, err)
                 if rc != 0:
                     return results
         return results
-
-    def run(
-        self,
-        instruction: str,
-        paths: list[str],
-        autonomous_context: str = "",
-        synthesis_prompt: str | None = None,
-    ) -> dict[str, tuple[int, str, str]]:
-        if self.topology == "flat":
-            return self.run_flat(instruction, paths, autonomous_context)
-        if self.topology == "star":
-            return self.run_star(instruction, paths, autonomous_context, synthesis_prompt)
-        return self.run_mesh(instruction, paths, autonomous_context)
 
 
 def write_support_file(base_dir: pathlib.Path, filename: str, content: str) -> pathlib.Path:

@@ -122,6 +122,11 @@ def main() -> int:
         default=1,
         help="Number of rounds for mesh topology",
     )
+    parser.add_argument(
+        "--use-worktrees",
+        action="store_true",
+        help="Run each provider in an isolated git worktree (prevents file collisions)",
+    )
     
     skill_root = find_skill_root()
     main_scripts = skill_root / "coworker-main" / "scripts"
@@ -164,20 +169,18 @@ def main() -> int:
     except Exception:
         pass
 
-    # Initialize room for star/mesh topologies
-    room_dir = None
-    if args.topology in ("star", "mesh"):
-        root = ensure_cowork_init(project_root)
-        import datetime
-        ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        session_id = f"{ts_str}_brainstorm_{os.getpid()}"
-        room_dir = root / ".cowork" / "rooms" / session_id
-        room_dir.mkdir(parents=True, exist_ok=True)
+    # Initialize room for all topologies to ensure atomic turn logging
+    root = ensure_cowork_init(project_root)
+    import datetime
+    ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    session_id = f"{ts_str}_brainstorm_{os.getpid()}"
+    room_dir = root / ".cowork" / "rooms" / session_id
+    room_dir.mkdir(parents=True, exist_ok=True)
 
     orchestrator = SwarmOrchestrator(
         providers=args.providers,
         topology=args.topology,
-        room_dir=room_dir or pathlib.Path(tempfile.mkdtemp()),
+        room_dir=room_dir,
         task_scripts=main_scripts,
         timeout_sec=args.timeout_sec,
         preview_lines=args.preview_lines,
@@ -185,6 +188,7 @@ def main() -> int:
         synthesizer=args.synthesizer,
         rounds=args.mesh_rounds,
         master_provider=args.master,
+        use_worktrees=args.use_worktrees,
     )
 
     raw_results = orchestrator.run(

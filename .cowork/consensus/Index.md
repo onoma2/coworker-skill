@@ -1,5 +1,6 @@
 # Consensus Index
 
+- [[consensus/d214]] Prioritize Move 1: Context Optimization (Smart Truncation) as the next hardening mission. This move directly addresses the '400 Bad Request' errors caused by context window pressure during large meeting synthesis, providing higher immediate stability than a structural refactor of the wrappers. (Confidence: 1.0)
 - [[consensus/GUT-2]] Use high-level library classes (CoworkConsensus, CoworkGapRegistry) for 'coworker-pulse.py' metrics. Data integrity and consistency with the append-only ledger take priority over raw SQLite query speed. This ensures terminal nodes are correctly resolved. (Confidence: 1.0)
 - [[consensus/d1]] Original Decision (Confidence: 1.0)
 - [[consensus/d210]] Implement Agent Profiles as Markdown (A1) as the next foundational feature. This moves provider and skill configuration from config.json into the .cowork/ vault as markdown notes with YAML frontmatter, aligning the system identity with its note-first memory layer. (Confidence: 1.0)

@@ -1,11 +1,11 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🟢 [coworker-generation-gate] — implement XML schema enforcement for mandatory TDD tags (Move 3)
+## 🟢 [coworker-context-optimization] — implement token-aware smart truncation (Move 1)
 **Status:** done
-**Where I stopped:** Successfully implemented Move 3: added XMLSchemaValidator, updated prompt skeleton, and integrated into all task-* wrappers.
+**Where I stopped:** Successfully implemented TokenBudgetManager and integrated it into the prompt rendering path. All tests green.
 **Branch:** main
 
-## 🟢 [coworker-self-learning-loop] — autonomous behavioral corrections via instructions.d fragments (Move 1)
+## 🟢 [coworker-generation-gate] — implement XML schema enforcement for mandatory TDD tags (Move 3)
 **Status:** done
 ...

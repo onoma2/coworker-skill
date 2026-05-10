@@ -138,6 +138,88 @@ class CoworkBackgroundPool:
         executor.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
+class TokenBudgetManager:
+    """Manages token-aware truncation using character-based heuristics."""
+
+    def __init__(self, token_limit: int = 8000, char_per_token: int = 4):
+        self.token_limit = token_limit
+        self.char_per_token = char_per_token
+        self.char_limit = token_limit * char_per_token
+
+    def is_within_budget(self, text: str) -> bool:
+        """Check if the text is within the character-based token budget."""
+        return len(text) <= self.char_limit
+
+    def truncate_blocks(self, blocks: list[dict[str, str]]) -> str:
+        """Truncate blocks based on priority (HIGH vs LOW)."""
+        # 1. Separate by priority
+        high = [b for b in blocks if b.get("priority") == "HIGH"]
+        low = [b for b in blocks if b.get("priority") != "HIGH"]
+
+        # 2. Build result starting with HIGH priority
+        result_parts = []
+        current_len = 0
+        
+        for b in high:
+            text = b["text"]
+            if current_len + len(text) <= self.char_limit:
+                result_parts.append(text)
+                current_len += len(text)
+            else:
+                # Even high priority gets truncated if it exceeds total budget
+                remaining = self.char_limit - current_len
+                if remaining > 100:
+                    result_parts.append(text[:remaining] + "\n... [TRUNCATED] ...")
+                break
+
+        # 3. Add LOW priority if budget remains
+        for b in low:
+            if current_len >= self.char_limit:
+                break
+            text = b["text"]
+            remaining = self.char_limit - current_len
+            if remaining <= 10:
+                break
+            
+            if len(text) <= remaining:
+                result_parts.append(text)
+                current_len += len(text)
+            else:
+                result_parts.append(text[:remaining-20] + "\n... [TRUNCATED] ...")
+                current_len = self.char_limit
+
+        return "\n\n".join(result_parts)
+
+    def truncate_turns(self, text: str) -> str:
+        """Truncate XML <turn> blocks from the bottom, preserving newest turns."""
+        if self.is_within_budget(text):
+            return text
+
+        # Simple regex-based turn splitting
+        # Pattern matches <turn ...> ... </turn>
+        turn_pattern = re.compile(r"(<turn.*?>.*?</turn>)", re.DOTALL)
+        turns = turn_pattern.findall(text)
+        
+        if not turns:
+            return text[:self.char_limit] + "\n... [TRUNCATED] ..."
+
+        # Take turns from the end until budget is reached
+        selected_turns = []
+        current_len = 0
+        
+        for turn in reversed(turns):
+            if current_len + len(turn) + 2 > self.char_limit:
+                break
+            selected_turns.append(turn)
+            current_len += len(turn) + 2
+            
+        if not selected_turns:
+            # Fallback for massive single turns
+            return turns[-1][:self.char_limit] + "\n... [TRUNCATED] ..."
+            
+        return "\n\n".join(reversed(selected_turns))
+
+
 class CoworkWatcher:
     def __init__(
         self,
@@ -1438,7 +1520,7 @@ def get_recent_history(limit: int = 1, schema: str | None = None) -> str:
         return ""
 
 
-def get_recent_history_text(limit: int = 1, schema: str | None = None) -> str:
+def get_recent_history_text(limit: int = 1, schema: str | None = None, budget_manager: TokenBudgetManager | None = None) -> str:
     """Read the latest session transcripts for provider-visible recall without XML wrappers."""
     try:
         root = find_project_root()
@@ -1453,8 +1535,13 @@ def get_recent_history_text(limit: int = 1, schema: str | None = None) -> str:
                 if schema and frontmatter.get("schema") != schema:
                     continue
                 content = strip_thought_blocks(body).strip()
-                if len(content) > 2000:
+                
+                # Use smart truncation if budget manager is provided
+                if budget_manager:
+                    content = budget_manager.truncate_turns(content)
+                elif len(content) > 2000:
                     content = content[:2000] + "\n... [TRANSCRIPT TRUNCATED FOR CONTEXT SPACE] ..."
+
                 blocks.append(
                     f"Previous session {frontmatter.get('id', note_path.stem)} [{frontmatter.get('schema', '')}]:\n"
                     f"{content}"
@@ -1603,42 +1690,63 @@ def get_vision_summary() -> str:
 
 
 def render_analysis_prompt(payload: PromptPayload) -> str:
+    """Read a list of files and answer a question, with smart truncation."""
     parts: list[str] = []
+    
+    # Initialize Budget Manager
+    budget = TokenBudgetManager(token_limit=8000)
+    
     if payload.guidelines.strip():
-        parts.extend(["Repository guidelines:", strip_known_structured_tags(payload.guidelines).strip(), ""])
+        parts.append(f"Repository guidelines:\n{strip_known_structured_tags(payload.guidelines).strip()}")
     if payload.consensus.strip():
-        parts.extend(["Prior decisions:", strip_known_structured_tags(payload.consensus).strip(), ""])
-    if payload.history.strip():
-        parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
+        parts.append(f"Prior decisions:\n{strip_known_structured_tags(payload.consensus).strip()}")
     if payload.vision.strip():
-        parts.extend(["Product vision:", strip_known_structured_tags(payload.vision).strip(), ""])
+        parts.append(f"Product vision:\n{strip_known_structured_tags(payload.vision).strip()}")
+    
+    # Add Recent History (Smart Truncated)
+    history = get_recent_history_text(limit=2, budget_manager=budget)
+    if history:
+        parts.append(f"Recent history:\n{history}")
+        
     if payload.autonomous_context.strip():
-        parts.extend([payload.autonomous_context.strip(), ""])
+        parts.append(payload.autonomous_context.strip())
     if payload.system.strip():
-        parts.extend([payload.system.strip(), ""])
+        parts.append(payload.system.strip())
 
     if payload.use_attached_files:
-        parts.extend(["Use only the attached files.", ""])
+        parts.append("Use only the attached files.")
     else:
-        parts.extend(["Use only the corpus below.", ""])
-        parts.extend(["<corpus>", payload.corpus.rstrip(), "</corpus>", ""])
+        # Add Corpus (Smart Truncated)
+        # Note: we use the raw corpus string for now, but in future moves 
+        # we can pass corpus_paths directly to TokenBudgetManager
+        parts.append("Use only the corpus below.")
+        parts.append(f"<corpus>\n{payload.corpus.rstrip()}\n</corpus>")
 
     parts.append(f"Question: {payload.primary_text}")
-    return "\n".join(parts).rstrip() + "\n"
+    return "\n\n".join(parts).rstrip() + "\n"
 
 
 def render_generation_prompt(payload: PromptPayload) -> str:
+    """Generate a file based on a spec, with smart truncation."""
     parts: list[str] = []
+    budget = TokenBudgetManager(token_limit=8000)
+    
     if payload.guidelines.strip():
-        parts.extend(["Repository guidelines:", strip_known_structured_tags(payload.guidelines).strip(), ""])
+        parts.append(f"Repository guidelines:\n{strip_known_structured_tags(payload.guidelines).strip()}")
     if payload.consensus.strip():
-        parts.extend(["Prior decisions:", strip_known_structured_tags(payload.consensus).strip(), ""])
-    if payload.history.strip():
-        parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
+        parts.append(f"Prior decisions:\n{strip_known_structured_tags(payload.consensus).strip()}")
+    if payload.vision.strip():
+        parts.append(f"Product vision:\n{strip_known_structured_tags(payload.vision).strip()}")
+    
+    # Add Recent History (Smart Truncated)
+    history = get_recent_history_text(limit=1, budget_manager=budget)
+    if history:
+        parts.append(f"Recent history:\n{history}")
+
     if payload.autonomous_context.strip():
-        parts.extend([payload.autonomous_context.strip(), ""])
+        parts.append(payload.autonomous_context.strip())
     if payload.system.strip():
-        parts.extend([payload.system.strip(), ""])
+        parts.append(payload.system.strip())
 
     parts.extend(
         [
@@ -1657,9 +1765,10 @@ def render_generation_prompt(payload: PromptPayload) -> str:
         ]
     )
     if payload.context:
-        parts.extend(["Reference context:", payload.context.rstrip(), ""])
+        parts.append(f"Reference context:\n{payload.context.rstrip()}")
+    
     parts.append(f"Write: {payload.primary_text}")
-    return "\n".join(parts).rstrip() + "\n"
+    return "\n\n".join(parts).rstrip() + "\n"
 
 
 def get_model_for_role(role: str, provider: str, default: str) -> str:
@@ -1875,12 +1984,19 @@ def numbered_text(text: str) -> str:
     return "\n".join(f"{idx:04d}: {line}" for idx, line in enumerate(lines, start=1))
 
 
-def read_corpus(paths: Iterable[str]) -> str:
+def read_corpus(paths: Iterable[str], budget_manager: TokenBudgetManager | None = None) -> str:
+    """Read a list of files into a single <corpus> XML string, optionally with truncation."""
     docs: list[str] = []
     for raw_path in paths:
         path = pathlib.Path(raw_path)
         try:
             content = path.read_text(errors="replace")
+            
+            if budget_manager and not budget_manager.is_within_budget(content):
+                # For very large files, provide a truncated version with a warning
+                limit = budget_manager.char_limit // 2 # Give other files room
+                content = content[:limit] + "\n... [FILE TRUNCATED FOR CONTEXT SPACE] ..."
+
         except Exception as exc:
             docs.append(
                 f"<file path='{path}' status='error'>\n"

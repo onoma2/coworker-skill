@@ -1,3 +1,5 @@
+![Coworker logo](assets/coworkers-logo.png)
+
 # Coworker Skill Ecosystem
 
 A high-rigor, distributed Agent Mesh ecosystem designed to turn your AI agents into a unified "Technical Brain" across multiple repositories.

@@ -1,16 +1,16 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🔴 [coworker-dag-consensus] — formal append-only decision DAG
-**Status:** active
-**Where I stopped:** Initialized the task and defined TDD tracks for DAG traversal and terminal node retrieval.
-**Next action:** Implement `CoworkConsensus` class in `coworker_lib.py`.
+## 🟢 [coworker-tdd-protocol] — mandatory verification transcripts and TDD cycle
+**Status:** done
+**Where I stopped:** Operationalized the TDD protocol with `VerificationTranscript` and `CoworkTDDAuditor` helpers, and updated the `SKILL.md` mandates. Verified with TDD.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
-## ⚪ [coworker-tdd-protocol] — mandatory verification transcripts and TDD cycle
-**Status:** ready
-**Where I stopped:** Initialized the task and defined TDD tracks for sentinel extraction and audit integration.
-**Next action:** Update `coworker-task/SKILL.md` with the formal RED-GREEN-IMPROVE cycle.
+## 🟢 [coworker-dag-consensus] — formal append-only decision DAG
+**Status:** done
+**Where I stopped:** Implemented `CoworkConsensus` in `coworker_lib.py`, updated indexing and search logic to support supersession chains, and verified terminal node retrieval with TDD.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-swarm-topologies] — advanced orchestration (Star, Mesh, Hierarchical)

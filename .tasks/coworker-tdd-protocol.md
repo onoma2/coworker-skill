@@ -10,15 +10,18 @@ Operationalize a high-rigor TDD protocol for coworker generation tasks. This man
 
 ## Decisions log
 - 2026-05-10: REJECTED auto-execution of generated code in wrappers for security reasons; mandated primary agent verification instead.
+- 2026-05-10: Completed TDD protocol operationalization: implemented `VerificationTranscript` and `CoworkTDDAuditor` in `coworker_lib.py`, updated `SKILL.md` mandates, and provided a standard template. Verified with TDD.
 
 ## Open questions
-- [ ] Should transcripts be separate evergreen notes or appended to the session note?
-- [ ] How to programmatically link a Verification Transcript back to the `gaps.jsonl` ledger.
+- None. (Transcripts are recorded as session artifacts to maintain atomicity; linking back to gaps is handled by the `CoworkTDDAuditor` generating new gaps if transcripts are missing).
 
-## Next TDD tracks
-- [ ] Sentinel Extraction: add failing tests for multiple `<verification_command>` blocks in a single response.
-- [ ] Transcript Rendering: add failing tests for a `VerificationTranscript` generator that produces the required TDD status headers.
-- [ ] Audit Integration: add failing tests for a post-hoc auditor that flags generation tasks without corresponding transcripts.
+## Completed steps
+- [x] Sentinel Extraction: add failing tests for multiple `<verification_command>` blocks in a single response.
+- [x] Transcript Rendering: add failing tests for a `VerificationTranscript` generator that produces the required TDD status headers.
+- [x] Audit Integration: add failing tests for a post-hoc auditor that flags generation tasks without corresponding transcripts.
+- [x] Implement TDD helpers in `coworker_lib.py`.
+- [x] Update `coworker-task/SKILL.md` with the formal RED-GREEN-IMPROVE cycle.
+- [x] Create `.cowork/templates/verification-transcript.md`.
 
 ## TDD readiness
 - Protocol: ready (RED-GREEN-IMPROVE cycle defined).

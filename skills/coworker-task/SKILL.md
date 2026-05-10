@@ -77,11 +77,14 @@ After GREEN, challenge the generated code with:
 If IMPROVE surfaces issues, treat as RED and re-enter the cycle. Only present code to the user after it exits GREEN → IMPROVE cleanly.
 
 ### Verification Transcript
-The output MUST include:
-1. The command used to verify the code (e.g., `pytest`, `tsc`, `gcc`).
-2. The exact output showing 0 failures.
-3. Which gate the code passed through (RED → GREEN → IMPROVE).
-4. If the coworker cannot run the code, the primary agent MUST run it locally before presenting the result to the user.
+All behavioral evidence MUST be captured in a **Verification Transcript** markdown file and attached to the session as an artifact. The transcript should follow this structure:
+
+1. **Status**: Clearly labeled as RED (Fail), GREEN (Pass), or IMPROVE (Refine).
+2. **Verification Command**: The exact command used (e.g., `pytest tests/test_feature.py`). Use the `<verification_command>` tag in your thought blocks or output so the primary agent can extract it easily.
+3. **Verification Output**: The raw output showing the test results.
+4. **Design Challenge**: A brief analysis of race conditions, boundary cases, or empty-state behavior.
+
+If the coworker cannot run the code, the primary agent MUST run it locally, create the transcript, and record it in the vault before presenting the result to the user.
 
 ## Context Selection Rule
 - If the user asks for coworker generation but does not provide an explicit reference file, resolve a small bounded context locally before invoking the wrapper.

@@ -10,15 +10,18 @@ Formalize the consensus ledger as a Directed Acyclic Graph (DAG) by supporting a
 
 ## Decisions log
 - 2026-05-10: Decided on an Append-Only DAG model to maintain Obsidian-style data integrity and auditability.
+- 2026-05-10: Completed DAG consensus evolution: implemented `CoworkConsensus` in `coworker_lib.py`, hardened `update_consensus` with cycle detection, and updated the visual index to show supersession chains. Verified with TDD.
 
 ## Open questions
-- [ ] Should we support multiple superseding decisions (forking) or keep it linear?
-- [ ] How to handle "Zombie References" to deleted or missing decision IDs.
+- None. (Linearity preferred; multiple superseders allowed but flagged as forking during retrieval. Zombies logged as gaps).
 
-## Next TDD tracks
-- [ ] DAG Traversal: add failing tests for `CoworkConsensus.get_terminal_decisions()` that ignores superseded entries.
-- [ ] Conflict Detection: add failing tests for `CoworkSearch` flagging new decisions that keyword-overlap with active terminal decisions.
-- [ ] Index Integrity: add failing tests ensuring `_rebuild_consensus_index` correctly renders the supersession chain.
+## Completed steps
+- [x] DAG Traversal: add failing tests for `CoworkConsensus.get_terminal_decisions()` that ignores superseded entries.
+- [x] Conflict Detection: add failing tests for `CoworkSearch` flagging new decisions that keyword-overlap with active terminal decisions.
+- [x] Index Integrity: add failing tests ensuring `_rebuild_consensus_index` correctly renders the supersession chain.
+- [x] Implement `CoworkConsensus` class in `coworker_lib.py`.
+- [x] Harden `update_consensus` with cycle and zombie detection.
+- [x] Update search and summary functions to respect terminal nodes.
 
 ## TDD readiness
 - DAG Model: ready (ledger schema supports `supersedes` array).

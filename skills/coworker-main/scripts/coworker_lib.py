@@ -158,19 +158,38 @@ class CoworkSearch:
 
     def get_relevant_context(self, query: str, limit: int = 5) -> str:
         """Search the vault and return a formatted string of relevant past decisions."""
-        results = self.search(query, limit=limit)
-        # Filter for decisions only (consensus/*)
+        results = self.search(query, limit=limit * 2) # Get extra results to filter terminals
+        
+        dag = CoworkConsensus(self.root)
+        terminals = {d["id"] for d in dag.get_terminal_decisions()}
+        
+        # Filter for decisions and prioritize terminals
         decisions = [res for res in results if res["id"].startswith("consensus/")]
         
-        if not decisions:
+        final_decisions = []
+        # First pass: add terminals
+        for res in decisions:
+            decision_id = res["id"].split("/")[-1]
+            if decision_id in terminals:
+                final_decisions.append(res)
+        
+        # Second pass: fill up to limit with non-terminals if needed
+        for res in decisions:
+            if len(final_decisions) >= limit:
+                break
+            if res not in final_decisions:
+                final_decisions.append(res)
+
+        if not final_decisions:
             return ""
 
         lines = ["GROUND TRUTH (Relevant Past Decisions):", ""]
-        for res in decisions:
+        for res in final_decisions[:limit]:
             decision_id = res["id"].split("/")[-1]
             # Take the first line of content as the summary
             summary = res["content"].strip().split("\n")[0]
-            lines.append(f"- [{decision_id}] {summary}")
+            marker = "" if decision_id in terminals else " [SUPERSEDED]"
+            lines.append(f"- [{decision_id}] {summary}{marker}")
         
         return "\n".join(lines) + "\n"
 
@@ -210,6 +229,92 @@ class CoworkGapRegistry:
                     except Exception:
                         continue
         return entries
+
+
+class CoworkConsensus:
+    """Formal DAG model for consensus decisions with supersession chains."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.ledger_path = self.root / ".cowork" / "consensus.jsonl"
+        self._entries: dict[str, dict] = {}
+        self._superseded_by: dict[str, list[str]] = {}
+        self._load_graph()
+
+    def _load_graph(self):
+        """Build the in-memory graph from the append-only ledger."""
+        if not self.ledger_path.exists():
+            return
+
+        self._entries = {}
+        self._superseded_by = {}
+        
+        with open(self.ledger_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    decision_id = data.get("id")
+                    if not decision_id:
+                        continue
+                    
+                    # Store entry (latest version if duplicated)
+                    self._entries[decision_id] = data
+                    
+                    # Build reverse map for supersession
+                    for parent in data.get("supersedes", []):
+                        if parent not in self._superseded_by:
+                            self._superseded_by[parent] = []
+                        self._superseded_by[parent].append(decision_id)
+                except Exception:
+                    continue
+
+    def get_terminal_decisions(self) -> list[dict]:
+        """Return committed decisions that have not been superseded."""
+        self._load_graph() # Always refresh to see new appends
+        terminals = []
+        for decision_id, entry in self._entries.items():
+            # A decision is terminal if:
+            # 1. It is committed
+            # 2. It is not in the _superseded_by map
+            if entry.get("phase") == "commit" and decision_id not in self._superseded_by:
+                terminals.append(entry)
+        
+        # Sort by timestamp
+        return sorted(terminals, key=lambda x: x.get("timestamp", ""))
+    def detect_cycle(self, decision_id: str, supersedes: list[str]) -> bool:
+        """Perform DFS to detect if adding this decision creates a cycle."""
+        self._load_graph() # Refresh state before check
+        visited = set()
+        
+        def _has_cycle(current_id: str) -> bool:
+            # If we reach the decision we are about to add, there is a cycle
+            if current_id == decision_id:
+                return True
+            if current_id in visited:
+                return False
+            visited.add(current_id)
+            
+            entry = self._entries.get(current_id)
+            if not entry:
+                return False
+                
+            # Check if any parent of the current node eventually leads to the new decision
+            for parent in entry.get("supersedes", []):
+                if _has_cycle(parent):
+                    return True
+            return False
+
+        for parent_id in supersedes:
+            if _has_cycle(parent_id):
+                return True
+        return False
+
+    def validate_parents(self, supersedes: list[str]) -> list[str]:
+        """Check for zombie references (missing parents). Returns list of missing IDs."""
+        return [p for p in supersedes if p not in self._entries]
 
 
 def serialize_prompt_payload(payload: PromptPayload) -> str:
@@ -497,32 +602,53 @@ def _rebuild_consensus_index(root: pathlib.Path) -> None:
     consensus_dir = root / ".cowork" / "consensus"
     if not consensus_dir.exists():
         return
-    note_paths = sorted(
-        [path for path in consensus_dir.glob("*.md") if path.name != "Index.md"],
-        key=lambda path: path.name,
-    )
+    
+    dag = CoworkConsensus(root)
+    terminals = dag.get_terminal_decisions()
     search = CoworkSearch(root)
+    
     lines = ["# Consensus Index", ""]
-    for note_path in note_paths:
-        text = note_path.read_text(encoding="utf-8")
-        frontmatter, body = _split_frontmatter(text)
-        decision_id = frontmatter.get("decision_id", note_path.stem)
+    
+    # Process terminals first (roots of the active truth)
+    processed_ids = set()
+    
+    def _render_chain(decision_id: str, depth: int = 0):
+        if decision_id in processed_ids:
+            return
+        processed_ids.add(decision_id)
         
-        # Index the decision text
-        search.index_note(f"consensus/{decision_id}", body)
+        entry = dag._entries.get(decision_id)
+        if not entry:
+            return
+
+        indent = "  " * depth
+        prefix = "- " if depth == 0 else "└─ "
         
-        first_decision_line = next(
-            (line.removeprefix("- Decision: ").strip() for line in body.splitlines() if line.startswith("- Decision: ")),
-            "",
-        )
-        confidence = frontmatter.get("confidence", "")
-        phase = frontmatter.get("phase", "commit")
+        decision_text = entry.get("decision", decision_id)
+        # Summary is first line
+        summary = decision_text.strip().split("\n")[0]
+        
+        confidence = entry.get("confidence", "")
+        phase = entry.get("phase", "commit")
         suffix_parts = []
         if confidence: suffix_parts.append(f"Confidence: {confidence}")
         if phase == "propose": suffix_parts.append("PROPOSAL")
         
         suffix = f" ({', '.join(suffix_parts)})" if suffix_parts else ""
-        lines.append(f"- {render_wikilink(f'consensus/{decision_id}')} {first_decision_line}{suffix}".rstrip())
+        lines.append(f"{indent}{prefix}{render_wikilink(f'consensus/{decision_id}')} {summary}{suffix}".rstrip())
+        
+        # Recurse into parents (superseded nodes)
+        for parent_id in entry.get("supersedes", []):
+            _render_chain(parent_id, depth + 1)
+
+    # Sort terminals by timestamp descending (newest first)
+    for t in sorted(terminals, key=lambda x: x.get("timestamp", ""), reverse=True):
+        _render_chain(t["id"])
+        
+    # Index the chain representation in FTS5
+    for decision_id, entry in dag._entries.items():
+        search.index_note(f"consensus/{decision_id}", entry.get("decision", ""))
+
     (consensus_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
@@ -677,6 +803,26 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
     root = ensure_cowork_init()
     consensus_path = root / ".cowork" / "consensus.jsonl"
     
+    _supersedes = supersedes or []
+    dag = CoworkConsensus(root)
+    
+    # 1. Cycle Detection
+    if dag.detect_cycle(decision_id, _supersedes):
+        raise ValueError(f"Circular supersession detected: adding {decision_id} superseding {_supersedes} would create a cycle.")
+    
+    # 2. Zombie Parent Detection (warn/log gap but allow append for history)
+    zombies = dag.validate_parents(_supersedes)
+    if zombies:
+        registry = CoworkGapRegistry(root)
+        for z in zombies:
+            registry.record_gap(
+                path="consensus.jsonl",
+                gap_type="zombie_reference",
+                severity="high",
+                session_id=session_id,
+                description=f"Decision {decision_id} supersedes missing decision ID {z}."
+            )
+
     entry = {
         "timestamp": datetime.datetime.now().isoformat(),
         "id": decision_id,
@@ -684,9 +830,8 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         "session": session_id,
         "confidence": confidence,
         "phase": phase,
+        "supersedes": _supersedes,
     }
-    if supersedes:
-        entry["supersedes"] = supersedes
         
     with open(consensus_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
@@ -902,35 +1047,22 @@ def get_recent_history_text(limit: int = 1, schema: str | None = None) -> str:
 
 
 def get_consensus_summary(limit: int = 10) -> str:
-    """Read the latest resolved decisions from the consensus ledger."""
+    """Read the latest terminal (non-superseded) confirmed decisions."""
     try:
         root = find_project_root()
-        consensus_path = root / ".cowork" / "consensus.jsonl"
-        if not consensus_path.exists():
+        dag = CoworkConsensus(root)
+        terminals = dag.get_terminal_decisions()
+        
+        if not terminals:
             return ""
 
-        lines = consensus_path.read_text(encoding="utf-8").strip().splitlines()
-        if not lines:
-            return ""
+        # Take the most recent N
+        recent = terminals[-limit:]
+        decisions = [
+            f"- [{d.get('id')}] {d.get('decision')} (Confidence: {d.get('confidence')})"
+            for d in recent
+        ]
 
-        # Take the most recent N decisions
-        recent_lines = lines[-limit:]
-        decisions = []
-        for line in recent_lines:
-            try:
-                data = json.loads(line)
-                # Skip proposals
-                if data.get("phase") == "propose":
-                    continue
-                decisions.append(
-                    f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
-                )
-            except Exception:
-                continue
-
-        if not decisions:
-            return ""
-            
         return (
             "<consensus_ledger>\n"
             "The following decisions have been previously resolved and must be respected:\n"
@@ -942,37 +1074,25 @@ def get_consensus_summary(limit: int = 10) -> str:
 
 
 def get_consensus_summary_text(limit: int = 10) -> str:
-    """Read the latest resolved decisions without XML wrappers."""
+    """Read the latest terminal (non-superseded) confirmed decisions without XML wrappers."""
     try:
         root = find_project_root()
-        consensus_path = root / ".cowork" / "consensus.jsonl"
-        if not consensus_path.exists():
-            return ""
+        dag = CoworkConsensus(root)
+        terminals = dag.get_terminal_decisions()
+        
+        if not terminals:
+            return "No confirmed consensus decisions yet."
 
-        lines = consensus_path.read_text(encoding="utf-8").strip().splitlines()
-        if not lines:
-            return ""
+        # Take the most recent N
+        recent = terminals[-limit:]
+        decisions = [
+            f"- [{d.get('id')}] {d.get('decision')} (Confidence: {d.get('confidence')})"
+            for d in recent
+        ]
 
-        recent_lines = lines[-limit:]
-        decisions = []
-        for line in recent_lines:
-            try:
-                data = json.loads(line)
-                # Skip proposals
-                if data.get("phase") == "propose":
-                    continue
-                decisions.append(
-                    f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
-                )
-            except Exception:
-                continue
-
-        if not decisions:
-            return ""
-
-        return "The following decisions have been previously resolved and must be respected:\n" + "\n".join(decisions)
+        return "\n".join(decisions)
     except Exception:
-        return ""
+        return "No confirmed consensus decisions yet."
 
 
 def get_coworker_guidelines() -> str:
@@ -1360,6 +1480,77 @@ def parse_structured_tags(text: str, tag: str) -> str | None:
     pattern = rf"<{tag}>(.*?)</{tag}>"
     match = re.search(pattern, text, re.DOTALL | re.IGNORECASE)
     return match.group(1).strip() if match else None
+
+
+def extract_verification_commands(text: str) -> list[str]:
+    """Extract all content from <verification_command> tags."""
+    pattern = r"<verification_command>(.*?)</verification_command>"
+    return [cmd.strip() for cmd in re.findall(pattern, text, re.DOTALL | re.IGNORECASE)]
+
+
+@dataclass(frozen=True)
+class VerificationTranscript:
+    """Represents behavioral evidence for a code generation task."""
+    session_id: str
+    status: str # RED, GREEN, IMPROVE
+    command: str
+    output: str
+    design_challenge: str = ""
+
+    def render(self) -> str:
+        lines = [
+            f"# Verification Transcript: {self.session_id}",
+            "",
+            f"**Status**: {self.status}",
+            "",
+            "## Verification Command",
+            f"```bash\n{self.command}\n```",
+            "",
+            "## Verification Output",
+            "```text",
+            self.output.strip(),
+            "```",
+        ]
+        if self.design_challenge.strip():
+            lines.extend(["", "## Design Challenge", self.design_challenge.strip()])
+        return "\n".join(lines) + "\n"
+
+
+class CoworkTDDAuditor:
+    """Audits sessions for compliance with the TDD protocol."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+
+    def audit_session(self, session_id: str) -> list[dict]:
+        """Check if a session with 'task' schema has a verification transcript."""
+        sessions_dir = self.root / ".cowork" / "sessions"
+        note_path = sessions_dir / f"{session_id}.md"
+        if not note_path.exists():
+            return []
+
+        text = note_path.read_text(encoding="utf-8")
+        frontmatter, body = _split_frontmatter(text)
+        
+        if frontmatter.get("schema") != "task":
+            return []
+
+        # Check for transcript artifact
+        artifacts_dir = self.root / ".cowork" / "artifacts" / session_id
+        transcript_exists = any(
+            f.name.startswith("verification_transcript") 
+            for f in artifacts_dir.glob("*.md")
+        ) if artifacts_dir.exists() else False
+
+        if not transcript_exists:
+            return [{
+                "gap_type": "missing-verification-transcript",
+                "severity": "critical",
+                "path": str(note_path.relative_to(self.root)),
+                "description": f"Session {session_id} generated code but lacks a Verification Transcript."
+            }]
+        
+        return []
 
 
 def check_similarity(text1: str, text2: str) -> float:

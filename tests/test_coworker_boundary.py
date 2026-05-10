@@ -144,6 +144,10 @@ def test_update_consensus_generates_consensus_index(tmp_path, monkeypatch):
         confidence=0.85,
     )
 
+    # Wait for background indexing
+    coworker_lib.CoworkBackgroundPool.get().shutdown(wait=True)
+    coworker_lib.CoworkBackgroundPool._instance = None
+
     index_note = project_root / ".cowork" / "consensus" / "Index.md"
 
     assert index_note.exists()
@@ -169,6 +173,10 @@ def test_write_evergreen_note_creates_frontmatter_and_notes_index(tmp_path, monk
         related_decisions=["d203"],
         project_root=project_root,
     )
+
+    # Wait for background indexing
+    coworker_lib.CoworkBackgroundPool.get().shutdown(wait=True)
+    coworker_lib.CoworkBackgroundPool._instance = None
 
     note_path = project_root / ".cowork" / "notes" / "provider-transport.md"
     index_path = project_root / ".cowork" / "notes" / "Index.md"
@@ -210,6 +218,10 @@ def test_rebuild_vault_index_links_major_sections(tmp_path, monkeypatch):
         body="Transport notes.\n",
         project_root=project_root,
     )
+
+    # Wait for background indexing
+    coworker_lib.CoworkBackgroundPool.get().shutdown(wait=True)
+    coworker_lib.CoworkBackgroundPool._instance = None
 
     hub_path = project_root / ".cowork" / "Index.md"
 

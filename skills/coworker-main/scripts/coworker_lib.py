@@ -12,6 +12,7 @@ import selectors
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -831,6 +832,9 @@ Default profile for the {provider} provider.
         
         # 3. Create Profiles Index
         _rebuild_profiles_index(root)
+
+    # 4. Install Git Hooks
+    install_precommit_hook(root)
 
     agents_path = cowork_dir / "AGENTS.md"
     if not agents_path.exists():
@@ -2853,6 +2857,8 @@ class CoworkRetrospective:
         path = instr_dir / filename
         
         content = {
+            "id": pattern_id,
+            "schema": "instruction",
             "title": f"Learned Correction: {pattern_id}",
             "status": "candidate",
             "created_at": datetime.datetime.now().isoformat(),
@@ -2863,3 +2869,174 @@ class CoworkRetrospective:
         note_text = _render_frontmatter(content) + f"\n{instruction}\n"
         path.write_text(note_text, encoding="utf-8")
         return path
+
+
+@dataclass(frozen=True)
+class ValidationIssue:
+    code: str
+    message: str
+    path: str | None = None
+
+    def render(self) -> str:
+        if self.path:
+            return f"[{self.code}] {self.path}: {self.message}"
+        return f"[{self.code}] {self.message}"
+
+
+class CoworkValidator:
+    """Proactively validates staged changes against project integrity rules."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None) -> None:
+        self.root = find_project_root(project_root)
+
+    def get_staged_files(self) -> list[str]:
+        """Return a list of files currently staged for commit."""
+        try:
+            output = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+                cwd=self.root, check=True, capture_output=True, text=True
+            ).stdout
+            return [line.strip() for line in output.splitlines() if line.strip()]
+        except Exception:
+            return []
+
+    def validate_staged(self) -> list[ValidationIssue]:
+        """Run all integrity checks on staged files."""
+        staged_files = self.get_staged_files()
+        if not staged_files:
+            return []
+
+        issues: list[ValidationIssue] = []
+        issues.extend(self._check_consensus_mismatch(staged_files))
+        issues.extend(self._check_frontmatter_schema(staged_files))
+        issues.extend(self._check_missing_tdd_transcript(staged_files))
+        issues.extend(self._check_stale_staged_files(staged_files))
+        return issues
+
+    def _check_consensus_mismatch(self, staged_files: Iterable[str]) -> list[ValidationIssue]:
+        issues: list[ValidationIssue] = []
+        for path in staged_files:
+            if not path.startswith(".cowork/consensus/"):
+                continue
+            if not path.endswith(".md"):
+                continue
+            
+            note_id = pathlib.Path(path).stem
+            if not validate_consensus_note_against_ledger(note_id, self.root):
+                issues.append(ValidationIssue(
+                    code="consensus-mismatch",
+                    path=path,
+                    message="Consensus note does not match the append-only ledger."
+                ))
+        return issues
+
+    def _check_frontmatter_schema(self, staged_files: Iterable[str]) -> list[ValidationIssue]:
+        issues: list[ValidationIssue] = []
+        for path in staged_files:
+            if not path.endswith(".md"):
+                continue
+            
+            full_path = self.root / path
+            if not full_path.exists():
+                continue
+                
+            text = full_path.read_text(encoding="utf-8")
+            if text.startswith("---\n"):
+                try:
+                    fm, _ = _split_frontmatter(text)
+                    required = ["id", "schema"]
+                    # Profiles have stricter requirements
+                    if "profiles/" in path:
+                        required.extend(["name", "models"])
+                        
+                    missing = [k for k in required if k not in fm]
+                    if missing:
+                        issues.append(ValidationIssue(
+                            code="frontmatter-schema",
+                            path=path,
+                            message=f"Missing required keys: {', '.join(missing)}"
+                        ))
+                except Exception as e:
+                    issues.append(ValidationIssue(
+                        code="frontmatter-schema",
+                        path=path,
+                        message=f"Failed to parse frontmatter: {e}"
+                    ))
+        return issues
+
+    def _check_missing_tdd_transcript(self, staged_files: Iterable[str]) -> list[ValidationIssue]:
+        issues: list[ValidationIssue] = []
+        for path in staged_files:
+            if not path.startswith(".cowork/sessions/"):
+                continue
+            if not path.endswith(".md"):
+                continue
+            
+            full_path = self.root / path
+            text = full_path.read_text(encoding="utf-8")
+            fm, _ = _split_frontmatter(text)
+            
+            if fm.get("schema") == "task":
+                session_id = pathlib.Path(path).stem
+                # Check for transcript artifact
+                art_dir = self.root / ".cowork" / "artifacts" / session_id
+                transcript_exists = any(f.name.startswith("verification_transcript") for f in art_dir.glob("*.md")) if art_dir.exists() else False
+                
+                if not transcript_exists:
+                    issues.append(ValidationIssue(
+                        code="missing-tdd-transcript",
+                        path=path,
+                        message="Missing Verification Transcript for task session."
+                    ))
+        return issues
+
+    def _check_stale_staged_files(self, staged_files: Iterable[str]) -> list[ValidationIssue]:
+        """Check if staged files have been modified in the working tree."""
+        try:
+            unstaged_output = subprocess.run(
+                ["git", "diff", "--name-only"],
+                cwd=self.root, check=True, capture_output=True, text=True
+            ).stdout
+            unstaged = {line.strip() for line in unstaged_output.splitlines() if line.strip()}
+            stale = sorted(path for path in staged_files if path in unstaged)
+            return [
+                ValidationIssue(
+                    code="stale-staged-files",
+                    path=path,
+                    message="Stale file: has unstaged modifications after staging. Restage before commit."
+                )
+                for path in stale
+            ]
+        except Exception:
+            return []
+
+
+def install_precommit_hook(project_root: str | pathlib.Path | None = None) -> None:
+    """Install the Coworker pre-commit hook into the project's .git/hooks."""
+    root = find_project_root(project_root)
+    hooks_dir = root / ".git" / "hooks"
+    if not hooks_dir.exists():
+        return
+
+    hook_path = hooks_dir / "pre-commit"
+    hook_body = f"""#!/usr/bin/env bash
+# coworker-skill pre-commit hook
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "${{repo_root}}" ]; then
+  echo "pre-commit: unable to resolve git repository root" >&2
+  exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "pre-commit: python3 is required for coworker validation" >&2
+  exit 1
+fi
+
+# Delegate to the coworker-worker CLI
+python3 "${{repo_root}}/skills/coworker-main/scripts/coworker-worker.py" validate --staged
+"""
+    hook_path.write_text(hook_body, encoding="utf-8")
+    mode = hook_path.stat().st_mode
+    hook_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

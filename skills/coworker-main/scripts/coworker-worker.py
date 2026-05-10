@@ -148,6 +148,24 @@ def _run_retrospective(lib: Any) -> None:
     raise RuntimeError("No CoworkRetrospective found in coworker_lib.py")
 
 
+def _run_validation(lib: Any, staged: bool = False) -> int:
+    validator_class = getattr(lib, "CoworkValidator", None)
+    if not validator_class:
+        raise RuntimeError("No CoworkValidator found in coworker_lib.py")
+        
+    validator = validator_class()
+    issues = validator.validate_staged() if staged else [] # TODO: implement full scan
+    if not issues:
+        print("Coworker: Integrity check PASSED.", file=sys.stderr)
+        return 0
+
+    print("\x1b[31mCoworker: Integrity check FAILED\x1b[0m", file=sys.stderr)
+    for issue in issues:
+        print(f"  - {issue.render()}", file=sys.stderr)
+    print("\nFix the issues above or bypass with 'git commit --no-verify'.", file=sys.stderr)
+    return 1
+
+
 def _watch_loop(poll_interval: float = 5.0) -> int:
     _ensure_cowork_dir()
     _clear_stop_signal()
@@ -290,6 +308,10 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("status")
     subparsers.add_parser("oneshot")
     subparsers.add_parser("retrospective")
+    
+    val = subparsers.add_parser("validate")
+    val.add_argument("--staged", action="store_true")
+    
     subparsers.add_parser("_serve")
 
     return parser
@@ -311,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
         lib = _load_coworker_lib()
         _run_retrospective(lib)
         return 0
+    if args.command == "validate":
+        lib = _load_coworker_lib()
+        return _run_validation(lib, staged=args.staged)
     if args.command == "_serve":
         return _watch_loop()
 

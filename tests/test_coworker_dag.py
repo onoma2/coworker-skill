@@ -101,8 +101,14 @@ def test_cowork_consensus_visual_index(tmp_path, monkeypatch):
     # d1 -> d2
     coworker_lib.update_consensus("d1", "Rule 1", "s1", 1.0)
     coworker_lib.update_consensus("d2", "Rule 1 evolved", "s2", 1.0, supersedes=["d1"])
-    
+
+    # Wait for background pool to finish indexing
+    coworker_lib.CoworkBackgroundPool.get().shutdown(wait=True)
+    # Re-init for other tests (it's a singleton, but shutdown marks it as unusable)
+    coworker_lib.CoworkBackgroundPool._instance = None
+
     index_path = cowork_dir / "consensus" / "Index.md"
+
     content = index_path.read_text(encoding="utf-8")
     
     # Should show the chain

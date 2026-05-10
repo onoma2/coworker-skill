@@ -12,16 +12,22 @@ Coworker Skill provides the infrastructure for agents to share **Technical Memor
 - **Industrial Hardening**: Event-driven polling, smart context truncation, and XML generation gates.
 - **Ultra-Easy Mode**: A zero-config, stateless command line for immediate interaction.
 
-## ⚡ Quick Start (Zero-Click Setup)
+## ⚡ Quick Start (Natural Language Setup)
 
-To install the ecosystem and the universal `coworker` command in one go, paste this into your agent's chat:
+The most frictionless way to get started is to simply tell your agent to initialize the vault for you. Paste this into your chat:
 
-> "I want to install the Coworker Skill Ecosystem. Please run the `install.sh` script located in the root of this repository, verify the skills are active, and initialize a new vault in this project."
+> "Please initialize the Coworker vault in this project. Use the existing `coworker_lib.py` in the `skills/coworker-main/scripts/` directory to run `ensure_cowork_init()`."
 
-Or run the one-liner in your terminal:
-```bash
-bash install.sh
-```
+This will create the `.cowork/` infrastructure and start the background auditor immediately without you having to run any manual scripts.
+
+---
+
+### Optional: Universal Command Installers
+If you prefer a global `coworker` command and a standard installation into your agent's global skills directory, you can use these optional installers:
+- **Mac/Linux/Bash**: `bash install.sh`
+- **Windows PowerShell**: `.\install.ps1`
+
+---
 
 ## 📂 Included Skills
 ...

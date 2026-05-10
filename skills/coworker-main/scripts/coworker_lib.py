@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import yaml
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -873,13 +874,19 @@ def find_skill_root() -> pathlib.Path:
 def load_config(root: pathlib.Path | None = None) -> dict[str, object]:
     """Read and return the merged project and global configuration from JSON and Markdown profiles."""
     try:
-        if root is None:
-            root = ensure_cowork_init()
+        # Resolve project root once
+        _root = root if root is not None else find_project_root()
         
         # 1. Start with JSON config paths
-        config_paths = [root / ".cowork" / "config.json"]
+        # Order: Global -> Local (local overrides global)
+        config_paths = []
+        
+        # Skill-level global config
         skill_root = find_skill_root()
         config_paths.append(skill_root / "coworker-main" / "config.json")
+        
+        # Project-level local config
+        config_paths.append(_root / ".cowork" / "config.json")
 
         merged_config = {
             "master": "gemini",
@@ -887,7 +894,7 @@ def load_config(root: pathlib.Path | None = None) -> dict[str, object]:
             "roles": {}
         }
         
-        for config_path in reversed(config_paths): # Global first, then local override
+        for config_path in config_paths:
             if not config_path.exists():
                 continue
             with open(config_path, "r", encoding="utf-8") as f:
@@ -897,11 +904,13 @@ def load_config(root: pathlib.Path | None = None) -> dict[str, object]:
                     if "models" in config: merged_config["models"].update(config["models"])
                     if "roles" in config: merged_config["roles"].update(config["roles"])
                     if "master" in config: merged_config["master"] = config["master"]
+                    # Priority for local repo_id
+                    if "repo_id" in config: merged_config["repo_id"] = config["repo_id"]
                 except Exception:
                     continue
         
         # 2. Layer in Markdown Profiles
-        profiles_dir = root / ".cowork" / "profiles"
+        profiles_dir = _root / ".cowork" / "profiles"
         if profiles_dir.exists():
             for profile_path in sorted(profiles_dir.glob("*.md")):
                 if profile_path.name == "Index.md":
@@ -953,6 +962,7 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
     config_path = cowork_dir / "config.json"
     if not config_path.exists():
         default_config = {
+            "repo_id": str(uuid.uuid4()),
             "master": "gemini",
             "models": {
                 "gemini": {"1": "gemini-2.5-pro", "2": "gemini-2.5-flash"},
@@ -967,6 +977,17 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
         }
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(default_config, f, indent=2)
+    else:
+        # Ensure repo_id exists in existing config
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                config = json.load(f)
+            if "repo_id" not in config:
+                config["repo_id"] = str(uuid.uuid4())
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=2)
+        except Exception:
+            pass
 
     # 2. Initialize default Profiles if profiles dir is empty
     profiles_dir = cowork_dir / "profiles"
@@ -1352,10 +1373,12 @@ def log_session(
     return session_id
 
 
-def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None, phase: str = "commit") -> None:
-    """Append a resolved decision to .cowork/consensus.jsonl."""
-    root = ensure_cowork_init()
+def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None, phase: str = "commit", project_root: str | pathlib.Path | None = None) -> None:
+    """Append a resolved decision to .cowork/consensus.jsonl with causal metadata."""
+    root = ensure_cowork_init(project_root)
     consensus_path = root / ".cowork" / "consensus.jsonl"
+    config = load_config(root)
+    repo_id = str(config.get("repo_id", "local"))
     
     _supersedes = supersedes or []
     dag = CoworkConsensus(root)
@@ -1377,6 +1400,11 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
                 description=f"Decision {decision_id} supersedes missing decision ID {z}."
             )
 
+    # 3. Resolve Lamport Clock (Sequence ID)
+    current_entries = _load_consensus_entries(root)
+    max_seq = max([int(e.get("sequence_id", 0)) for e in current_entries] or [0])
+    sequence_id = max_seq + 1
+
     entry = {
         "timestamp": datetime.datetime.now().isoformat(),
         "id": decision_id,
@@ -1385,6 +1413,8 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         "confidence": confidence,
         "phase": phase,
         "supersedes": _supersedes,
+        "sequence_id": sequence_id,
+        "origin_repo": repo_id
     }
         
     with open(consensus_path, "a", encoding="utf-8") as f:

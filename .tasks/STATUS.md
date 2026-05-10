@@ -1,11 +1,12 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🟢 [coworker-wrapper-hardening] — implement Industrial Polling to solve latency and deadlocks (Move 2)
-**Status:** done
-**Where I stopped:** Successfully implemented Move 2: refactored run_with_preview for zero latency and robust reaping. Verified with TDD.
+## 🔴 [coworker-federated-ledger] — cross-repo consensus synchronization via causal clocks (Move 4)
+**Status:** active
+**Where I stopped:** Pivoted focus and initialized task wiki d216.
+**Next action:** Implement `repo_id` and causal clock logic in `coworker_lib.py`.
 **Branch:** main
 
-## 🟢 [coworker-context-optimization] — implement token-aware smart truncation (Move 1)
+## 🟢 [coworker-generation-gate] — implement XML schema enforcement for mandatory TDD tags (Move 3)
 **Status:** done
 ...

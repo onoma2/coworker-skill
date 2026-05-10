@@ -1,5 +1,6 @@
 # Consensus Index
 
+- [[consensus/d215]] Robustness Audit Outcome: NO-GO for Phase 4. Structural decoupling is required to move from single-machine invariants to distributed session protocols. Prioritize Phase 3.5 (Decoupling) over Phase 4 (Federation). (Confidence: 1.0)
 - [[consensus/d214]] Prioritize Move 1: Context Optimization (Smart Truncation) as the next hardening mission. This move directly addresses the '400 Bad Request' errors caused by context window pressure during large meeting synthesis, providing higher immediate stability than a structural refactor of the wrappers. (Confidence: 1.0)
 - [[consensus/GUT-2]] Use high-level library classes (CoworkConsensus, CoworkGapRegistry) for 'coworker-pulse.py' metrics. Data integrity and consistency with the append-only ledger take priority over raw SQLite query speed. This ensures terminal nodes are correctly resolved. (Confidence: 1.0)
 - [[consensus/d1]] Original Decision (Confidence: 1.0)

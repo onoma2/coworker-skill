@@ -11,6 +11,65 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import coworker_lib
 
+def test_repo_identity_generation(tmp_path):
+    # Verify unique repo_id is generated and persisted
+    root1 = tmp_path / "repo1"
+    root2 = tmp_path / "repo2"
+    root1.mkdir()
+    root2.mkdir()
+    
+    # Init both
+    coworker_lib.ensure_cowork_init(root1)
+    coworker_lib.ensure_cowork_init(root2)
+    
+    config1 = coworker_lib.load_config(root1)
+    config2 = coworker_lib.load_config(root2)
+    
+    assert "repo_id" in config1
+    assert "repo_id" in config2
+    assert config1["repo_id"] != config2["repo_id"]
+    
+    # Persistent across re-init
+    old_id = config1["repo_id"]
+    coworker_lib.ensure_cowork_init(root1)
+    assert coworker_lib.load_config(root1)["repo_id"] == old_id
+
+def test_consensus_includes_sequence_and_origin(tmp_path):
+    # Verify that new consensus entries include sequence_id and origin_repo
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    coworker_lib.ensure_cowork_init(project_root)
+    config = coworker_lib.load_config(project_root)
+    rid = config["repo_id"]
+    
+    coworker_lib.update_consensus(
+        decision_id="d10",
+        decision="Causal Test",
+        session_id="s1",
+        confidence=1.0,
+        project_root=project_root
+    )
+    
+    # Load raw entry
+    ledger_path = project_root / ".cowork" / "consensus.jsonl"
+    line = ledger_path.read_text().splitlines()[-1]
+    entry = json.loads(line)
+    
+    assert "sequence_id" in entry
+    assert entry["sequence_id"] == 1
+    assert entry["origin_repo"] == rid
+    
+    # Second entry increments sequence
+    coworker_lib.update_consensus(
+        decision_id="d11",
+        decision="Causal Test 2",
+        session_id="s1",
+        confidence=1.0,
+        project_root=project_root
+    )
+    entry2 = json.loads(ledger_path.read_text().splitlines()[-1])
+    assert entry2["sequence_id"] == 2
+
 def test_cowork_consensus_terminal_node_retrieval(tmp_path):
     project_root = tmp_path
     cowork_dir = project_root / ".cowork"

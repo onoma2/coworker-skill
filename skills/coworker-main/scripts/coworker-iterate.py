@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Single agent sequential refinement loop using a persistent Room pattern."""
+"""
+Sequential multi-turn refinement tool.
+Spawns a room, runs N turns of a single agent, and checks for convergence.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +10,9 @@ import argparse
 import datetime
 import os
 import pathlib
-import shutil
-import subprocess
 import sys
+import tempfile
+import time
 
 # Bootstrap library path
 lib_dir = pathlib.Path(__file__).resolve().parent
@@ -34,7 +37,7 @@ def main() -> int:
     parser.add_argument("--paths", nargs="+", required=True, help="Files to analyze")
     parser.add_argument("--task", required=True, help="The task to iterate on")
     parser.add_argument("--max-turns", type=int, default=3)
-    parser.add_argument("--provider", choices=["opencode", "goose", "ollama", "gemini"], default="gemini")
+    parser.add_argument("--provider", choices=["opencode", "goose", "ollama", "gemini", "codex"], default="gemini")
     parser.add_argument("--timeout-sec", type=int, default=180)
     args = parser.parse_args()
 
@@ -52,7 +55,8 @@ def main() -> int:
         "opencode": "ask-opencode.py",
         "goose": "ask-goose.py",
         "ollama": "ask-ollama.py",
-        "gemini": "ask-gemini.py"
+        "gemini": "ask-gemini.py",
+        "codex": "ask-codex.py"
     }
     helper_script = str(task_scripts / script_map[args.provider])
     
@@ -97,63 +101,69 @@ def main() -> int:
             cmd = [
                 "python3", helper_script, 
                 "--paths", *args.paths, 
-                "--question", prompt, 
+                "--question", prompt,
                 "--timeout-sec", str(args.timeout_sec)
             ]
-            
-            try:
-                rc, out, err, _, _ = run_with_preview(
-                    cmd, env_bundle=None, timeout_sec=args.timeout_sec, preview_lines=5,
-                    cwd=os.getcwd(), wait_banner=WAIT_BANNER
-                )
-                failure_kind = "timeout" if rc == 124 else ("provider" if rc != 0 else None)
-            except subprocess.TimeoutExpired:
-                rc, out, err = 124, "", f"[TIMEOUT ERROR: {args.provider} did not return within {args.timeout_sec} seconds.]"
-                failure_kind = "timeout"
-            
-            results_metadata.append({
-                "turn": turn,
-                "rc": rc,
-                "status": "success" if rc == 0 else "failure",
-                "failure_kind": failure_kind
-            })
 
-            turns_data.append(format_result_section(args.provider, rc, out, err))
+            # Re-inject context so sub-agents don't search themselves
+            if autonomous_context:
+                cmd.extend(["--autonomous-context", autonomous_context])
+
+            rc, out, err, _, _ = run_with_preview(
+                cmd,
+                env_bundle=None,
+                timeout_sec=args.timeout_sec,
+                preview_lines=10,
+                cwd=os.getcwd(),
+                wait_banner=WAIT_BANNER,
+                stdout_preview_label=f"[{args.provider}] "
+            )
 
             if rc != 0:
-                print(f"[ERROR] Turn {turn} failed with code {rc}", file=sys.stderr)
+                print(f"[ERROR: turn {turn} failed with exit code {rc}]", file=sys.stderr)
+                if err: print(err, file=sys.stderr)
                 break
-                
-            # Persist turn to the blackboard
+
+            # Write turn to room
             write_atomic_turn(room_dir, args.provider, out, turn)
+            turns_data.append((args.provider, out))
+
+            # Convergence Check (Similarity)
+            if turn > 1:
+                similarity = check_similarity(prev_content, out)
+                print(f"[Turn {turn} similarity: {similarity:.2f}]", file=sys.stderr)
+                if similarity > 0.95:
+                    print("[CONVERGENCE DETECTED: Early exit.]", file=sys.stderr)
+                    break
             
-            # Check for convergence (stagnation)
-            similarity = check_similarity(out, prev_content)
-            if turn > 1 and similarity > 0.95:
-                print(f"[CONVERGENCE] Turn {turn} similarity to previous: {similarity:.2f}. Refinement complete.", file=sys.stderr)
-                break
-                
             prev_content = out
 
-        # Log to permanent history
-        final_history_id = log_session(
+        # 4. Log the final result
+        full_transcript = "\n\n".join([f"## Turn {idx+1} ({p})\n\n{text}" for idx, (p, text) in enumerate(turns_data)])
+        
+        final_id = log_session(
             schema="iterate",
-            transcript="\n\n".join(turns_data),
+            transcript=full_transcript,
             state={
-                "task": args.task, 
-                "provider": args.provider, 
-                "total_turns": len(turns_data),
-                "room_path": str(room_dir),
-                "results": results_metadata
-            }
+                "task": args.task,
+                "provider": args.provider,
+                "max_turns": args.max_turns,
+                "turns_completed": len(turns_data),
+                "room_dir": str(room_dir)
+            },
+            project_root=root
         )
+        print(f"\nFinal session logged to: .cowork/sessions/{final_id}.md", file=sys.stderr)
         
-        print(f"\nIteration complete. Session logged: {final_history_id}")
-        
-    except KeyboardInterrupt:
-        print("\n[INTERRUPTED] Cleaning up...", file=sys.stderr)
-        return 130
-    
+        # Output the very last turn to stdout
+        if turns_data:
+            print(turns_data[-1][1])
+
+    finally:
+        # Cleanup room
+        import shutil
+        shutil.rmtree(room_dir, ignore_errors=True)
+
     return 0
 
 if __name__ == "__main__":

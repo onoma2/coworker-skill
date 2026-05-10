@@ -19,10 +19,9 @@ import threading
 import time
 import yaml
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
-from dataclasses import asdict
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 
 WAIT_BANNER = (
@@ -44,19 +43,16 @@ _PROVIDER_ENV_NEEDLES: dict[str, tuple[str, ...]] = {
 
 
 def check_recursion_guard():
-    """Abort if the current process ancestry indicates a self-recursive loop."""
     level = int(os.environ.get("COWORKER_LEVEL", "0"))
     if level > 1:
         print("[FATAL ERROR: Self-Recursion Loop Detected. Agent is trying to call itself.]", file=sys.stderr)
         sys.exit(1)
 
 def visible_text(text: str) -> str:
-    """Strip ANSI escape sequences and whitespace."""
     return _ANSI_RE.sub("", text).strip()
 
 
 def strip_known_structured_tags(text: str) -> str:
-    """Remove only coworker-owned metadata tags from provider-visible prompt text."""
     return _STRUCTURED_TAG_RE.sub("", text)
 
 
@@ -97,6 +93,67 @@ class PromptPayload:
     vision: str = ""
     autonomous_context: str = ""
     use_attached_files: bool = False
+
+
+@dataclass
+class Plugin:
+    name: str
+    version: str
+    hooks: dict[str, list[Callable[..., Any]]] = field(default_factory=dict)
+
+
+class PluginRegistry:
+    _plugins: dict[str, Plugin] = {}
+    _lock = threading.Lock()
+
+    @classmethod
+    def register(cls, name: str, version: str = "0.1.0") -> Callable[[type], type]:
+        def decorator(plugin_cls: type) -> type:
+            with cls._lock:
+                cls._plugins[name] = Plugin(name=name, version=version)
+            return plugin_cls
+        return decorator
+
+    @classmethod
+    def get(cls, name: str) -> Plugin | None:
+        with cls._lock:
+            return cls._plugins.get(name)
+
+    @classmethod
+    def list(cls) -> list[Plugin]:
+        with cls._lock:
+            return list(cls._plugins.values())
+
+    @classmethod
+    def is_registered(cls, name: str) -> bool:
+        with cls._lock:
+            return name in cls._plugins
+
+    @classmethod
+    def unregister(cls, name: str) -> None:
+        with cls._lock:
+            cls._plugins.pop(name, None)
+
+    @classmethod
+    def hook(cls, plugin_name: str, event: str) -> Callable[[Callable], Callable]:
+        def decorator(fn: Callable) -> Callable:
+            with cls._lock:
+                plugin = cls._plugins.get(plugin_name)
+                if plugin is None:
+                    raise ValueError(f"Plugin '{plugin_name}' is not registered")
+                plugin.hooks.setdefault(event, []).append(fn)
+            return fn
+        return decorator
+
+    @classmethod
+    def trigger(cls, event: str, *args: Any, **kwargs: Any) -> list[Any]:
+        results: list[Any] = []
+        with cls._lock:
+            plugins = list(cls._plugins.values())
+        for plugin in plugins:
+            for fn in plugin.hooks.get(event, []):
+                results.append(fn(*args, **kwargs))
+        return results
 
 
 class CoworkSearch:

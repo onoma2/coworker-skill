@@ -15,14 +15,17 @@ Assumptions:
 - **Search First:** ALWAYS search the vault (`coworker-search.py` or `get_consensus_summary`) for relevant past decisions before delegating to a coworker. Ground the coworker's prompt in the retrieved architectural "ground truth."
 - **User Independence:** The user NEVER runs scripts directly. All functionality must be exposed through agent tools or automated skills. Do not propose manual script execution as a verification or testing step.
 - **Mandatory Decision Recording:** The primary agent MUST formalize all architectural and high-level technical decisions in the consensus ledger (`coworker-decide.py`). Technical conclusions reached in chat are not "ground truth" until they are committed to the vault.
+- **Recursion Guard:** Do not allow self-recursive agent calls. Every coworker wrapper must increment and check the `COWORKER_LEVEL` environment variable. Abort if depth > 1.
 - **Primary Agent Ownership:** Do not delegate architecture decisions, high-level debugging strategy, behavioral tradeoffs, or safety-critical reasoning. Use coworkers only for bulk work, exploration, or draft generation.
 - **Adversarial Stance:** When auditing or designing, always adopt a skeptical stance. Prioritize the **Attack Surface** (auth, data loss, race conditions, partial failure). Assume the change can fail in subtle, user-visible ways.
 - **Escalated Recovery:** If a runner fails due to sandbox, logging, or permission issues, retry with `sudo` or an elevated shell before switching runners or falling back to local reading.
 - **Context Preservation:** Always resolve a small, bounded file set (1-5 files) locally before delegating. Do not pass repo-wide context to coworkers.
 
 ### 2. Runner Selection Protocol
+- **Prefer `codex`**: For harder decisions, architecture audit, and high-rigor debugging where project-aware indexing is critical.
 - **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
-- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
+- **Prefer `goose`, `gemini`, or `ollama`**: For medium bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
+- **Secondary `codex` usage**: Low-cost rote generation (tests, documentation).
 
 ### 3. Modular Skill Contracts
 
@@ -58,6 +61,7 @@ Assumptions:
 
 ### 4. Synchronization Protocol
 - **Blocking Mode:** Treat all coworker runs as blocking steps. Do not start local implementation or deep inspection while wrappers are active.
+- **Parallel Isolation:** All multi-provider swarms (`brainstorm`, `vote`) MUST use automated git-worktree isolation (`--use-worktrees`) to prevent file-system collisions and ensure safe convergence.
 - **Brainstorm Wait:** When using `coworker-brainstorm`, wait for BOTH runs to reach a terminal state before synthesizing.
 - **Single-Agent Fallback:** If one agent in a dual-run fails after escalation, report the failure and synthesize from the survivor.
 ```

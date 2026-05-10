@@ -1756,6 +1756,41 @@ class ConvergenceEngine:
         return results
 
 
+class StaleFileError(Exception):
+    """Raised when attempting to overwrite a file with uncommitted changes."""
+    pass
+
+
+def safe_file_write(path: str | pathlib.Path, content: str, project_root: str | pathlib.Path | None = None) -> None:
+    """Write content to a file, aborting if the file has uncommitted git changes."""
+    root = find_project_root(project_root)
+    file_path = pathlib.Path(path)
+    if not file_path.is_absolute():
+        file_path = root / file_path
+
+    # Check for uncommitted changes if the file exists
+    if file_path.exists():
+        try:
+            rel_path = file_path.relative_to(root)
+            res = subprocess.run(
+                ["git", "status", "--porcelain", str(rel_path)],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            if res.stdout.strip():
+                raise StaleFileError(f"Cannot overwrite {rel_path}: file has uncommitted changes.")
+        except subprocess.CalledProcessError:
+            # git command failed, assume it's not safe or not tracked, proceed with caution or fail?
+            # If it's not a git repo, or file is untracked, status might fail or be empty.
+            # actually if untracked, it will show as '??', which is caught by stdout check.
+            pass
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.write_text(content, encoding="utf-8")
+
+
 def check_similarity(text1: str, text2: str) -> float:
     """Calculate a simple similarity ratio between two strings."""
     if not text1 or not text2:

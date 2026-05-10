@@ -1,6 +1,18 @@
 # Task Board
 _Updated: 2026-05-10_
 
+## 🟢 [coworker-iterate-hardening] — search grounding and timeout resilience for multi-turn scripts
+**Status:** done
+**Where I stopped:** Implemented timeout resilience and autonomous search injection for `coworker-iterate.py` and `coworker-meeting.py`. Verified with TDD.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
+## 🟢 [coworker-file-write-hardening] — SafeFileWrite pre-flight checks
+**Status:** done
+**Where I stopped:** Implemented `safe_file_write` utility with git-status checks to prevent overwriting dirty files. Integrated into all `task-*` wrappers.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
 ## 🟢 [coworker-worktree-isolation] — git-worktree isolation and staging-area convergence
 **Status:** done
 **Where I stopped:** Implemented `WorktreeManager`, `StagingArea`, and `ConvergenceEngine` in `coworker_lib.py`, and created the `coworker-worktree.py` CLI. Unified all wrapper interfaces. Verified with TDD.

@@ -31,10 +31,11 @@ from coworker_lib import (
     render_generation_prompt,
     resolve_text_input,
     run_with_preview,
+    safe_file_write,
+    StaleFileError,
     strip_fences,
     validate_existing_paths,
     )
-
 
 
 DEFAULT_SYSTEM = (
@@ -226,10 +227,14 @@ def main() -> int:
 
     content = strip_fences(content)
     target = pathlib.Path(args.target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    
+    try:
+        safe_file_write(target, content)
+        print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
+    except StaleFileError as exc:
+        print(f"[ERROR: {exc}]", file=sys.stderr)
+        return 1
 
-    print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
     if err[err_head_len:]:
         print(err[err_head_len:].rstrip(), file=sys.stderr)
     return 0

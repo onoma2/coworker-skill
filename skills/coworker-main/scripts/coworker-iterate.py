@@ -8,6 +8,7 @@ import datetime
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 
 # Bootstrap library path
@@ -17,6 +18,7 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    CoworkSearch,
     check_similarity,
     ensure_cowork_init,
     find_skill_root,
@@ -53,6 +55,14 @@ def main() -> int:
         "gemini": "ask-gemini.py"
     }
     helper_script = str(task_scripts / script_map[args.provider])
+    
+    # Autonomous Search: Retrieve context once for the iteration
+    autonomous_context = ""
+    try:
+        search = CoworkSearch(root)
+        autonomous_context = search.get_relevant_context(args.task)
+    except Exception:
+        pass
 
     prev_content = ""
     turns_data = []
@@ -61,6 +71,7 @@ def main() -> int:
     print(f"Room: {room_dir}\n", file=sys.stderr)
 
     try:
+        results_metadata = []
         for turn in range(1, args.max_turns + 1):
             print(f"--- TURN {turn}/{args.max_turns} ---", file=sys.stderr)
             
@@ -75,7 +86,13 @@ def main() -> int:
                     "Address any logical gaps, naming inconsistencies, or missing edge cases."
                 )
 
-            prompt = f"Room context:\n{room_context}\n\n{instruction}"
+            prompt_parts = []
+            if room_context:
+                prompt_parts.append(f"Room context:\n{room_context}")
+            if autonomous_context:
+                prompt_parts.append(autonomous_context)
+            prompt_parts.append(instruction)
+            prompt = "\n\n".join(prompt_parts)
 
             cmd = [
                 "python3", helper_script, 
@@ -84,18 +101,31 @@ def main() -> int:
                 "--timeout-sec", str(args.timeout_sec)
             ]
             
-            rc, out, err, _, _ = run_with_preview(
-                cmd, env_bundle=None, timeout_sec=args.timeout_sec, preview_lines=5,
-                cwd=os.getcwd(), wait_banner=WAIT_BANNER
-            )
+            try:
+                rc, out, err, _, _ = run_with_preview(
+                    cmd, env_bundle=None, timeout_sec=args.timeout_sec, preview_lines=5,
+                    cwd=os.getcwd(), wait_banner=WAIT_BANNER
+                )
+                failure_kind = "timeout" if rc == 124 else ("provider" if rc != 0 else None)
+            except subprocess.TimeoutExpired:
+                rc, out, err = 124, "", f"[TIMEOUT ERROR: {args.provider} did not return within {args.timeout_sec} seconds.]"
+                failure_kind = "timeout"
             
+            results_metadata.append({
+                "turn": turn,
+                "rc": rc,
+                "status": "success" if rc == 0 else "failure",
+                "failure_kind": failure_kind
+            })
+
+            turns_data.append(format_result_section(args.provider, rc, out, err))
+
             if rc != 0:
                 print(f"[ERROR] Turn {turn} failed with code {rc}", file=sys.stderr)
                 break
                 
             # Persist turn to the blackboard
             write_atomic_turn(room_dir, args.provider, out, turn)
-            turns_data.append(format_result_section(args.provider, rc, out, err))
             
             # Check for convergence (stagnation)
             similarity = check_similarity(out, prev_content)
@@ -113,7 +143,8 @@ def main() -> int:
                 "task": args.task, 
                 "provider": args.provider, 
                 "total_turns": len(turns_data),
-                "room_path": str(room_dir)
+                "room_path": str(room_dir),
+                "results": results_metadata
             }
         )
         

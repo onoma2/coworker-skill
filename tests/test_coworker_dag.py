@@ -140,9 +140,11 @@ def test_cowork_consensus_cycle_detection(tmp_path, monkeypatch):
     
     # Verify graph state
     dag = coworker_lib.CoworkConsensus(project_root)
-    assert "d1" in dag._entries
-    assert "d2" in dag._entries
-    assert "d1" in dag._entries["d2"]["supersedes"]
+    assert "d1" in dag._id_to_hashes
+    assert "d2" in dag._id_to_hashes
+    
+    d2_hash = next(iter(dag._id_to_hashes["d2"]))
+    assert "d1" in dag._nodes[d2_hash]["supersedes"]
 
     # Attempt d1 -> d2 (cycle)
     # d2 supersedes d1. If d1 supersedes d2, we have d1 -> d2 -> d1.

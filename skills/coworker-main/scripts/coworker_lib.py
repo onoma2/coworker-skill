@@ -221,6 +221,91 @@ class TokenBudgetManager:
         return "\n\n".join(reversed(selected_turns))
 
 
+class ConsensusMerger:
+    """Handles high-rigor merging of foreign consensus ledgers."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.ledger_path = self.root / ".cowork" / "consensus.jsonl"
+        self.dag = CoworkConsensus(self.root)
+
+    def merge_foreign_ledger(self, foreign_ledger_path: pathlib.Path) -> dict[str, int]:
+        """Import entries from a foreign ledger, verifying integrity and causality."""
+        if not foreign_ledger_path.exists():
+            return {"error": "Foreign ledger not found."}
+
+        stats = {"imported": 0, "quarantined": 0, "skipped": 0, "conflicts": 0}
+        
+        # 1. Load foreign entries
+        foreign_entries = []
+        with open(foreign_ledger_path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    foreign_entries.append(json.loads(line))
+                except Exception:
+                    continue
+
+        # 2. Iterative Merge Pass
+        # We may need multiple passes if entries in the foreign ledger depend on each other
+        added_in_pass = True
+        local_hashes = set(self.dag._nodes.keys())
+        
+        while added_in_pass:
+            added_in_pass = False
+            remaining_entries = []
+            
+            for entry in foreign_entries:
+                ehash = entry.get("entry_hash")
+                if not ehash:
+                    stats["skipped"] += 1
+                    continue
+                
+                if ehash in local_hashes:
+                    stats["skipped"] += 1
+                    continue
+                
+                # A. Verify Integrity (Merkle Check)
+                if compute_merkle_hash(entry) != ehash:
+                    stats["quarantined"] += 1
+                    continue
+                
+                # B. Verify Causality (Parent Check)
+                parents = entry.get("parent_hashes", [])
+                if not all(phash in local_hashes for phash in parents):
+                    remaining_entries.append(entry)
+                    continue
+                
+                # C. Conflict Detection (Split-Brain)
+                decision_id = entry["id"]
+                if decision_id in self.dag._id_to_hashes:
+                    # Is this a fork or a valid evolution?
+                    # If it doesn't supersede existing local terminal hashes for this ID, it's a conflict
+                    local_terminals = [h for h in self.dag._id_to_hashes[decision_id] if h not in self.dag._superseded_hashes]
+                    if not any(lh in entry.get("parent_hashes", []) for lh in local_terminals):
+                        stats["conflicts"] += 1
+                        # We still import it, but it remains a terminal fork (CoworkConsensus handles this)
+                
+                # D. Persist to local ledger
+                with open(self.ledger_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry) + "\n")
+                
+                local_hashes.add(ehash)
+                stats["imported"] += 1
+                added_in_pass = True
+                
+            foreign_entries = remaining_entries
+
+        stats["quarantined"] += len(foreign_entries) # Anything with unresolvable parents
+        
+        if stats["imported"] > 0:
+            # Rebuild indices and graph
+            self.dag = CoworkConsensus(self.root)
+            _rebuild_consensus_index(self.root)
+            _rebuild_vault_index(self.root)
+            
+        return stats
+
+
 class CoworkWatcher:
     def __init__(
         self,
@@ -671,84 +756,92 @@ class CoworkConsensus:
     def __init__(self, project_root: str | pathlib.Path | None = None):
         self.root = find_project_root(project_root)
         self.ledger_path = self.root / ".cowork" / "consensus.jsonl"
-        self._entries: dict[str, dict] = {}
-        self._superseded_by: dict[str, list[str]] = {}
+        self._nodes: dict[str, dict] = {} # Key: entry_hash
+        self._id_to_hashes: dict[str, set[str]] = defaultdict(set)
+        self._superseded_hashes: set[str] = set()
         self._load_graph()
 
-    def _load_graph(self):
-        """Build the in-memory graph from the append-only ledger."""
-        if not self.ledger_path.exists():
-            return
-
-        self._entries = {}
-        self._superseded_by = {}
-        
-        with open(self.ledger_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    decision_id = data.get("id")
-                    if not decision_id:
-                        continue
-                    
-                    # Store entry (latest version if duplicated)
-                    self._entries[decision_id] = data
-                    
-                    # Build reverse map for supersession
-                    for parent in data.get("supersedes", []):
-                        if parent not in self._superseded_by:
-                            self._superseded_by[parent] = []
-                        self._superseded_by[parent].append(decision_id)
-                except Exception:
-                    continue
-
-    def get_terminal_decisions(self) -> list[dict]:
-        """Return committed decisions that have not been superseded."""
-        self._load_graph() # Always refresh to see new appends
+    def get_terminal_decisions(self, phase: str = "commit") -> list[dict]:
+        """Return all nodes that are not superseded by any other node."""
+        self._load_graph()
         terminals = []
-        for decision_id, entry in self._entries.items():
-            # A decision is terminal if:
-            # 1. It is committed
-            # 2. It is not in the _superseded_by map
-            if entry.get("phase") == "commit" and decision_id not in self._superseded_by:
-                terminals.append(entry)
+        for h, data in self._nodes.items():
+            if h not in self._superseded_hashes and data.get("phase") == phase:
+                terminals.append(data)
         
-        # Sort by timestamp
-        return sorted(terminals, key=lambda x: x.get("timestamp", ""))
-    def detect_cycle(self, decision_id: str, supersedes: list[str]) -> bool:
-        """Perform DFS to detect if adding this decision creates a cycle."""
-        self._load_graph() # Refresh state before check
-        visited = set()
-        
-        def _has_cycle(current_id: str) -> bool:
-            # If we reach the decision we are about to add, there is a cycle
-            if current_id == decision_id:
-                return True
-            if current_id in visited:
-                return False
-            visited.add(current_id)
-            
-            entry = self._entries.get(current_id)
-            if not entry:
-                return False
-                
-            # Check if any parent of the current node eventually leads to the new decision
-            for parent in entry.get("supersedes", []):
-                if _has_cycle(parent):
-                    return True
-            return False
+        # Sort by sequence_id for deterministic output
+        return sorted(terminals, key=lambda x: int(x.get("sequence_id", 0)))
 
-        for parent_id in supersedes:
-            if _has_cycle(parent_id):
+    def detect_cycle(self, node_id: str, supersedes: list[str]) -> bool:
+        """Check if adding a new node would create a circular dependency."""
+        self._load_graph()
+        if not supersedes:
+            return False
+            
+        # Recursive check: if node_id is a parent of any sid in supersedes
+        for sid in supersedes:
+            if self._is_ancestor_of(node_id, sid):
                 return True
         return False
 
     def validate_parents(self, supersedes: list[str]) -> list[str]:
-        """Check for zombie references (missing parents). Returns list of missing IDs."""
-        return [p for p in supersedes if p not in self._entries]
+        """Verify that all superseded IDs exist in the graph. Return missing IDs."""
+        missing = []
+        for sid in supersedes:
+            if sid not in self._id_to_hashes:
+                missing.append(sid)
+        return missing
+
+    def _load_graph(self) -> None:
+        if not self.ledger_path.exists():
+            return
+
+        self._nodes = {}
+        self._id_to_hashes = defaultdict(set)
+        self._superseded_hashes = set()
+
+        with open(self.ledger_path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                    node_id = e["id"]
+                    ehash = e.get("entry_hash")
+                    if not ehash:
+                        # Legacy entry fallback
+                        ehash = f"legacy-{hashlib.sha256(line.encode()).hexdigest()[:10]}"
+                    
+                    self._nodes[ehash] = e
+                    self._id_to_hashes[node_id].add(ehash)
+                    
+                    # Record supersession edges
+                    for parent_id in e.get("supersedes", []):
+                        # Mark all known hashes for that parent ID as superseded
+                        for phash in self._id_to_hashes.get(parent_id, []):
+                            self._superseded_hashes.add(phash)
+                    
+                    # Also record explicit parent hashes if present
+                    for phash in e.get("parent_hashes", []):
+                        self._superseded_hashes.add(phash)
+                except Exception:
+                    continue
+
+    def _is_ancestor_of(self, target_id: str, start_id: str, visited: set | None = None) -> bool:
+        """Depth-first search to check for lineage."""
+        if target_id == start_id:
+            return True
+        if visited is None:
+            visited = set()
+        if start_id in visited:
+            return False
+        visited.add(start_id)
+
+        # Get all hashes for the current start_id
+        for h in self._id_to_hashes.get(start_id, []):
+            node = self._nodes[h]
+            for pid in node.get("supersedes", []):
+                if self._is_ancestor_of(target_id, pid, visited):
+                    return True
+        return False
 
 
 def serialize_prompt_payload(payload: PromptPayload) -> str:
@@ -1067,6 +1160,16 @@ def render_wikilink(target: str, display: str | None = None) -> str:
     return f"[[{target}|{display}]]" if display else f"[[{target}]]"
 
 
+def compute_merkle_hash(entry: dict[str, Any]) -> str:
+    """Compute a deterministic SHA-256 fingerprint for a consensus entry."""
+    # Exclude the entry_hash itself to avoid circularity
+    canonical_entry = {k: v for k, v in entry.items() if k != "entry_hash"}
+    
+    # Sort keys for canonical representation
+    canonical_json = json.dumps(canonical_entry, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+
 def _render_session_note(full_state: dict[str, object], transcript: str, session_id: str) -> str:
     related_decisions = [
         render_wikilink(f"consensus/{decision_id}")
@@ -1154,21 +1257,21 @@ def _rebuild_consensus_index(root: pathlib.Path) -> None:
     lines = ["# Consensus Index", ""]
     
     # Process terminals first (roots of the active truth)
-    processed_ids = set()
+    processed_hashes = set()
     
-    def _render_chain(decision_id: str, depth: int = 0):
-        if decision_id in processed_ids:
+    def _render_chain(ehash: str, depth: int = 0):
+        if ehash in processed_hashes:
             return
-        processed_ids.add(decision_id)
+        processed_hashes.add(ehash)
         
-        entry = dag._entries.get(decision_id)
+        entry = dag._nodes.get(ehash)
         if not entry:
             return
 
         indent = "  " * depth
         prefix = "- " if depth == 0 else "└─ "
         
-        decision_text = entry.get("decision", decision_id)
+        decision_text = entry.get("decision", entry["id"])
         # Summary is first line
         summary = decision_text.strip().split("\n")[0]
         
@@ -1179,19 +1282,22 @@ def _rebuild_consensus_index(root: pathlib.Path) -> None:
         if phase == "propose": suffix_parts.append("PROPOSAL")
         
         suffix = f" ({', '.join(suffix_parts)})" if suffix_parts else ""
-        lines.append(f"{indent}{prefix}{render_wikilink(f'consensus/{decision_id}')} {summary}{suffix}".rstrip())
+        lines.append(f"{indent}{prefix}{render_wikilink(f'consensus/{entry['id']}')} {summary}{suffix}".rstrip())
         
         # Recurse into parents (superseded nodes)
         for parent_id in entry.get("supersedes", []):
-            _render_chain(parent_id, depth + 1)
+            for phash in dag._id_to_hashes.get(parent_id, []):
+                _render_chain(phash, depth + 1)
 
-    # Sort terminals by timestamp descending (newest first)
-    for t in sorted(terminals, key=lambda x: x.get("timestamp", ""), reverse=True):
-        _render_chain(t["id"])
+    # Sort terminals by sequence_id descending (newest first)
+    for t in sorted(terminals, key=lambda x: int(x.get("sequence_id", 0)), reverse=True):
+        ehash = t.get("entry_hash")
+        if ehash:
+            _render_chain(ehash)
         
     # Index the chain representation in FTS5
-    for decision_id, entry in dag._entries.items():
-        search.index_note(f"consensus/{decision_id}", entry.get("decision", ""))
+    for ehash, entry in dag._nodes.items():
+        search.index_note(f"consensus/{entry['id']}", entry.get("decision", ""))
 
     (consensus_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
@@ -1405,6 +1511,20 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
     max_seq = max([int(e.get("sequence_id", 0)) for e in current_entries] or [0])
     sequence_id = max_seq + 1
 
+    # 4. Resolve Parent Hashes (Merkle-DAG edges)
+    # Find the latest hashes for each superseded decision ID
+    parent_hashes = []
+    if _supersedes:
+        # Build map of ID -> latest_hash
+        id_to_hash = {}
+        for e in current_entries:
+            id_to_hash[e["id"]] = e.get("entry_hash", "legacy")
+        
+        for sid in _supersedes:
+            phash = id_to_hash.get(sid)
+            if phash:
+                parent_hashes.append(phash)
+
     entry = {
         "timestamp": datetime.datetime.now().isoformat(),
         "id": decision_id,
@@ -1414,9 +1534,13 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         "phase": phase,
         "supersedes": _supersedes,
         "sequence_id": sequence_id,
-        "origin_repo": repo_id
+        "origin_repo": repo_id,
+        "parent_hashes": sorted(parent_hashes)
     }
-        
+    
+    # 5. Compute and inject entry_hash
+    entry["entry_hash"] = compute_merkle_hash(entry)
+
     with open(consensus_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
@@ -3140,9 +3264,59 @@ class CoworkValidator:
 
         issues: list[ValidationIssue] = []
         issues.extend(self._check_consensus_mismatch(staged_files))
+        issues.extend(self._check_consensus_integrity(staged_files))
         issues.extend(self._check_frontmatter_schema(staged_files))
         issues.extend(self._check_missing_tdd_transcript(staged_files))
         issues.extend(self._check_stale_staged_files(staged_files))
+        return issues
+
+    def _check_consensus_integrity(self, staged_files: Iterable[str]) -> list[ValidationIssue]:
+        """Verify Merkle hashes and fork status of staged consensus notes."""
+        issues: list[ValidationIssue] = []
+        dag = CoworkConsensus(self.root)
+        
+        for path in staged_files:
+            if not path.startswith(".cowork/consensus/"):
+                continue
+            if not path.endswith(".md"):
+                continue
+                
+            full_path = self.root / path
+            if not full_path.exists(): continue
+            
+            # Load the note and find its ledger entry
+            note_id = pathlib.Path(path).stem
+            ledger_entries = [e for e in _load_consensus_entries(self.root) if e["id"] == note_id]
+            if not ledger_entries: continue
+            
+            entry = ledger_entries[-1] # Check the latest one
+            ehash = entry.get("entry_hash")
+            
+            # 1. Verify Entry Hash
+            if ehash and compute_merkle_hash(entry) != ehash:
+                issues.append(ValidationIssue(
+                    code="merkle-violation", path=path,
+                    message=f"Computed hash does not match entry_hash metadata."
+                ))
+            
+            # 2. Verify Parent hashes exist in local ledger
+            for phash in entry.get("parent_hashes", []):
+                if phash not in dag._nodes:
+                    issues.append(ValidationIssue(
+                        code="broken-lineage", path=path,
+                        message=f"Parent hash {phash[:8]}... is missing from the local vault."
+                    ))
+            
+            # 3. Detect unresolved forks (Split-Brain)
+            if note_id in dag._id_to_hashes and len(dag._id_to_hashes[note_id]) > 1:
+                # Check if this node is one of multiple terminals for this ID
+                terminals = [t for t in dag.get_terminal_decisions() if t["id"] == note_id]
+                if len(terminals) > 1:
+                    issues.append(ValidationIssue(
+                        code="split-brain-conflict", path=path,
+                        message=f"Decision ID {note_id} has multiple terminal forks. Commit a merge decision to resolve."
+                    ))
+                    
         return issues
 
     def _check_consensus_mismatch(self, staged_files: Iterable[str]) -> list[ValidationIssue]:

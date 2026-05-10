@@ -341,12 +341,17 @@ def deserialize_prompt_payload(encoded: str) -> PromptPayload:
 def _kill_child(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is not None:
         return
-    proc.terminate()
     try:
-        proc.communicate(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
+        # Try graceful termination first
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            # Force kill if still alive
+            proc.kill()
+            proc.wait()
+    except Exception:
+        pass
 
 
 def build_opencode_env(tool_name: str = "opencode") -> EnvBundle:
@@ -1381,8 +1386,8 @@ def looks_like_gemini_failure(stdout: str, stderr: str) -> bool:
 def looks_like_codex_failure(stdout: str, stderr: str) -> bool:
     hay = f"{stdout}\n{stderr}".lower()
     needles = (
-        "quota exceeded",
-        "model",
+        "error: quota exceeded",
+        "error: model",
         "not found",
         "not configured",
         "unauthorized",
@@ -2275,6 +2280,7 @@ def run_with_preview(
         def _write_stdin():
             try:
                 proc.stdin.write(stdin_text)
+                proc.stdin.flush()
                 proc.stdin.close()
             except Exception:
                 pass
@@ -2368,7 +2374,7 @@ def run_with_preview(
                                     print(f"{label}{visible}", file=sys.stderr)
                             shown_lines += 1
 
-        while True:
+        while proc.poll() is None:
             wait_chunk = min(
                 WAIT_REMINDER_SEC,
                 timeout_sec - (time.monotonic() - start),
@@ -2376,9 +2382,9 @@ def run_with_preview(
             if wait_chunk <= 0:
                 _kill_child(proc)
                 raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            
             try:
-                out_rest, err_rest = proc.communicate(timeout=wait_chunk)
-                break
+                proc.wait(timeout=wait_chunk)
             except subprocess.TimeoutExpired:
                 msg = "[wrapper] still waiting..."
                 if print_lock:
@@ -2386,6 +2392,10 @@ def run_with_preview(
                         print(msg, file=sys.stderr)
                 else:
                     print(msg, file=sys.stderr)
+
+        # 5. Gather any remaining output
+        out_rest = proc.stdout.read() if proc.stdout else ""
+        err_rest = proc.stderr.read() if proc.stderr else ""
 
         out_prefix = "".join(out_head)
         err_prefix = "".join(err_head)

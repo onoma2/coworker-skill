@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Delegate explicit file analysis to `codex run`.
+"""Delegate explicit file analysis to `codex exec`.
 
 This keeps the user's original Kimi-style interface:
   - pass explicit paths
@@ -14,6 +14,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import shutil
 
 # Bootstrap library path
 lib_dir = pathlib.Path(__file__).resolve().parent
@@ -62,7 +63,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        help="Codex model to use (default: codex-cli via .cowork/config.json or profiles)",
+        help="Codex model to use (default: codex-cli via config)",
     )
     parser.add_argument(
         "--codex-bin",
@@ -118,7 +119,7 @@ def main() -> int:
         return 2
 
     # 1. Resolve Model
-    model = args.model or get_model_for_role("ask-codex", "codex")
+    model = args.model or get_model_for_role("ask-codex", "codex", "codex-cli")
 
     # 2. Render Prompt
     prompt = render_analysis_prompt(
@@ -137,27 +138,25 @@ def main() -> int:
 
     # 3. Setup Isolated Environment
     env_bundle = build_codex_env("codex")
+    
+    # 4. Write prompt to a temp file for reliable redirection
+    prompt_file = env_bundle.base_dir / "prompt.txt"
+    prompt_file.write_text(prompt, encoding="utf-8")
 
-    # 4. Execute Headless Codex
-    # Using 'codex run' as designed
-    cmd = [args.codex_bin, "run", "--input", "-", "--output-format", "json"]
+    # 5. Execute Headless Codex
+    # We use 'bash -c' to handle the redirection safely
+    cmd_str = f"{args.codex_bin} exec - < {prompt_file}"
     if model:
-        cmd.extend(["--model", model])
+        cmd_str += f" --model {model}"
 
     try:
-        # We need to pipe the prompt to stdin
-        # run_with_preview doesn't support stdin easily yet, let's adapt it or use direct popen
-        # For now, let's use subprocess.Popen directly within run_with_preview's style
-        
-        # Actually, let's implement a simple stdin pass-through if we can
         returncode, out, err, out_head_len, err_head_len = run_with_preview(
-            cmd,
-            env_bundle=env_bundle,
-            timeout_sec=args.timeout_sec,
-            preview_lines=args.preview_lines,
+            ["bash", "-c", cmd_str],
+            env_bundle,
+            args.timeout_sec,
+            args.preview_lines,
             cwd=os.getcwd(),
-            wait_banner=WAIT_BANNER,
-            stdin_text=prompt
+            wait_banner=WAIT_BANNER
         )
 
         result = build_provider_result(

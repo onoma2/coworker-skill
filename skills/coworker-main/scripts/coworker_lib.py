@@ -17,7 +17,9 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+
 from dataclasses import asdict
 from typing import Iterable
 
@@ -294,6 +296,28 @@ def find_skill_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[2]
 
 
+def load_config(root: pathlib.Path | None = None) -> dict[str, object]:
+    """Read and return the merged project and global configuration."""
+    try:
+        if root is None:
+            root = ensure_cowork_init()
+        
+        config_paths = [root / ".cowork" / "config.json"]
+        skill_root = find_skill_root()
+        config_paths.append(skill_root / "coworker-main" / "config.json")
+
+        merged_config = {}
+        for config_path in reversed(config_paths): # Global first, then local override
+            if not config_path.exists():
+                continue
+            with open(config_path, "r", encoding="utf-8") as f:
+                config = json.load(f)
+                merged_config.update(config)
+        return merged_config
+    except Exception:
+        return {}
+
+
 def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.Path:
     """Ensure .cowork/ directory and default files exist in the project root."""
     root = find_project_root(root_hint)
@@ -310,6 +334,7 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
     config_path = cowork_dir / "config.json"
     if not config_path.exists():
         default_config = {
+            "master": "gemini",
             "models": {
                 "gemini": {"1": "gemini-2.5-pro", "2": "gemini-2.5-flash"},
                 "ollama": {"1": "deepseek-v4-flash:cloud", "2": "minimax-m2.7:cloud"},
@@ -1395,6 +1420,197 @@ def read_room_state(room_dir: pathlib.Path) -> str:
         return ""
         
     return read_corpus([str(f) for f in turn_files])
+
+
+class SwarmOrchestrator:
+    """Orchestrate multi-provider execution with configurable topologies.
+
+    Topologies:
+      - flat:   Parallel execution, independent results (default brainstorm).
+      - star:   Parallel leaf execution, then sequential synthesizer turn.
+      - mesh:   Sequential turns where each provider sees prior room context.
+    """
+
+    def __init__(
+        self,
+        providers: list[str],
+        topology: str,
+        room_dir: pathlib.Path,
+        task_scripts: pathlib.Path,
+        timeout_sec: int = 180,
+        preview_lines: int = 10,
+        max_parallel: int = 2,
+        synthesizer: str | None = None,
+        rounds: int = 1,
+        master_provider: str | None = None,
+    ):
+        if topology not in ("flat", "star", "mesh"):
+            raise ValueError(f"Unknown topology: {topology}")
+        if topology == "star" and not synthesizer:
+            raise ValueError("star topology requires a synthesizer provider")
+        if not providers:
+            raise ValueError("At least one provider is required")
+
+        self.providers = providers
+        self.topology = topology
+        self.room_dir = room_dir
+        self.task_scripts = task_scripts
+        self.timeout_sec = timeout_sec
+        self.preview_lines = preview_lines
+        self.max_parallel = max_parallel
+        self.rounds = rounds
+        self.print_lock = threading.Lock()
+        self.global_seq = 1
+
+        # Resolve Master Agent
+        if master_provider:
+            self.master_provider = master_provider
+        else:
+            config = load_config()
+            self.master_provider = str(config.get("master", "gemini"))
+            
+        self.synthesizer = synthesizer if synthesizer != "master" else self.master_provider
+        if not self.synthesizer:
+            self.synthesizer = self.master_provider
+
+        self._script_map = {
+            "opencode": "ask-opencode.py",
+            "goose": "ask-goose.py",
+            "ollama": "ask-ollama.py",
+            "gemini": "ask-gemini.py",
+        }
+        # Explicitly map 'master' and 'synthesizer' to their resolved scripts
+        self._script_map["master"] = self._script_map[self.master_provider]
+        self._script_map["synthesizer"] = self._script_map[self.synthesizer]
+
+    def _helper_path(self, name: str) -> str:
+        return str(self.task_scripts / self._script_map[name])
+
+    def _run_single(
+        self,
+        name: str,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+        env_bundle: EnvBundle | None = None,
+    ) -> tuple[str, int, str, str]:
+        """Execute one provider turn and persist to room if successful."""
+        helper = self._helper_path(name)
+        room_context = read_room_state(self.room_dir)
+        prompt_parts: list[str] = []
+        if room_context:
+            prompt_parts.append(f"Room context:\n{room_context}")
+        if autonomous_context:
+            prompt_parts.append(autonomous_context)
+        prompt_parts.append(instruction)
+        prompt = "\n\n".join(prompt_parts)
+
+        cmd = [
+            "python3", helper,
+            "--paths", *paths,
+            "--question", prompt,
+            "--timeout-sec", str(self.timeout_sec),
+            "--preview-lines", str(self.preview_lines),
+        ]
+        if autonomous_context:
+            cmd.extend(["--autonomous-context", autonomous_context])
+
+        rc, out, err, _, _ = run_with_preview(
+            cmd,
+            env_bundle=env_bundle,
+            timeout_sec=self.timeout_sec,
+            preview_lines=self.preview_lines,
+            cwd=os.getcwd(),
+            print_lock=self.print_lock,
+            stdout_preview_label=f"[{name}] ",
+            wait_banner=WAIT_BANNER,
+        )
+
+        if rc == 0:
+            write_atomic_turn(self.room_dir, name, out, self.global_seq)
+            self.global_seq += 1
+        return name, rc, out, err
+
+    def run_flat(
+        self,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+    ) -> dict[str, tuple[int, str, str]]:
+        """Parallel execution without room cross-talk."""
+        results: dict[str, tuple[int, str, str]] = {}
+
+        if len(self.providers) > 1 and self.max_parallel > 1:
+            with ThreadPoolExecutor(max_workers=min(self.max_parallel, len(self.providers))) as executor:
+                futures = {
+                    executor.submit(self._run_single, name, instruction, paths, autonomous_context): name
+                    for name in self.providers
+                }
+                for future in futures:
+                    name, rc, out, err = future.result()
+                    results[name] = (rc, out, err)
+        else:
+            for name in self.providers:
+                name, rc, out, err = self._run_single(name, instruction, paths, autonomous_context)
+                results[name] = (rc, out, err)
+        return results
+
+    def run_star(
+        self,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+        synthesis_prompt: str | None = None,
+    ) -> dict[str, tuple[int, str, str]]:
+        """Parallel leaf execution, then synthesizer turn with room context."""
+        leaf_results = self.run_flat(instruction, paths, autonomous_context)
+        if any(rc != 0 for rc, _, _ in leaf_results.values()):
+            return leaf_results
+
+        synth_instruction = synthesis_prompt or (
+            f"Synthesize the following analyses into a single coherent recommendation.\n\n"
+            f"Original question: {instruction}\n\n"
+            "Review the room context containing all provider outputs and produce a unified response."
+        )
+        name, rc, out, err = self._run_single(
+            self.synthesizer, synth_instruction, paths, autonomous_context
+        )
+        leaf_results[self.synthesizer] = (rc, out, err)
+        return leaf_results
+
+    def run_mesh(
+        self,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+    ) -> dict[str, tuple[int, str, str]]:
+        """Sequential rounds where each provider sees all prior turns."""
+        results: dict[str, tuple[int, str, str]] = {}
+        for r in range(1, self.rounds + 1):
+            for name in self.providers:
+                round_instruction = (
+                    f"{instruction}\n\n"
+                    f"(Mesh round {r}/{self.rounds}) "
+                    "Review prior room context and refine or disagree as needed."
+                )
+                n, rc, out, err = self._run_single(name, round_instruction, paths, autonomous_context)
+                results[n] = (rc, out, err)
+                if rc != 0:
+                    return results
+        return results
+
+    def run(
+        self,
+        instruction: str,
+        paths: list[str],
+        autonomous_context: str = "",
+        synthesis_prompt: str | None = None,
+    ) -> dict[str, tuple[int, str, str]]:
+        if self.topology == "flat":
+            return self.run_flat(instruction, paths, autonomous_context)
+        if self.topology == "star":
+            return self.run_star(instruction, paths, autonomous_context, synthesis_prompt)
+        return self.run_mesh(instruction, paths, autonomous_context)
 
 
 def write_support_file(base_dir: pathlib.Path, filename: str, content: str) -> pathlib.Path:

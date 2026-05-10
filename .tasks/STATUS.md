@@ -1,15 +1,33 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🟢 [coworker-skill-evolution] — evolve memory, consensus, and specialized outputs
+## 🔴 [coworker-dag-consensus] — formal append-only decision DAG
+**Status:** active
+**Where I stopped:** Initialized the task and defined TDD tracks for DAG traversal and terminal node retrieval.
+**Next action:** Implement `CoworkConsensus` class in `coworker_lib.py`.
+**Branch:** main
+
+## ⚪ [coworker-tdd-protocol] — mandatory verification transcripts and TDD cycle
+**Status:** ready
+**Where I stopped:** Initialized the task and defined TDD tracks for sentinel extraction and audit integration.
+**Next action:** Update `coworker-task/SKILL.md` with the formal RED-GREEN-IMPROVE cycle.
+**Branch:** main
+
+## 🟢 [coworker-swarm-topologies] — advanced orchestration (Star, Mesh, Hierarchical)
 **Status:** done
-**Where I stopped:** Implemented and verified FTS5 search indexing, two-phase consensus, severity extraction, and the gap ledger with TDD.
-**Next action:** Completed SKILL.md hardening phase (d206).
+**Where I stopped:** Successfully implemented `SwarmOrchestrator` in `coworker_lib.py` and updated `brainstorm-coworkers.py`. Verified with unit tests for flat, star, and mesh topologies.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-autonomous-search] — automate search-augmented retrieval for all orchestrators
 **Status:** done
 **Where I stopped:** Successfully integrated FTS5 vault search into all orchestrators and helpers; verified with a real-world brainstorm run.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
+## 🟢 [coworker-skill-evolution] — evolve memory, consensus, and specialized outputs
+**Status:** done
+**Where I stopped:** Implemented and verified FTS5 search indexing, two-phase consensus, severity extraction, and the gap ledger with TDD.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 

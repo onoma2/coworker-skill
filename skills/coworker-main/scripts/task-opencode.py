@@ -26,11 +26,12 @@ from coworker_lib import (
     get_model_for_role,
     get_recent_history_text,
     looks_like_env_failure,
-    read_reference,
+    read_corpus,
     render_generation_prompt,
     resolve_text_input,
     run_with_preview,
     strip_fences,
+    validate_existing_paths,
     write_support_file,
 )
 
@@ -64,7 +65,8 @@ def main() -> int:
         nargs="?",
         help="Positional fallback for the spec text when --spec is omitted",
     )
-    parser.add_argument("--context", help="Optional reference file for style/imports")
+    parser.add_argument("--paths", nargs="*", help="Optional reference files for style/imports")
+    parser.add_argument("--context", help="Alias for the first path (for compatibility)")
     parser.add_argument("--target", required=True, help="Output file path")
     parser.add_argument(
         "--system",
@@ -123,12 +125,18 @@ def main() -> int:
         except Exception:
             pass
 
-    context = ""
-    if args.context:
+    # Unify context/paths
+    paths = args.paths or []
+    if args.context and args.context not in paths:
+        paths.insert(0, args.context)
+
+    corpus = ""
+    if paths:
         try:
-            context = read_reference(args.context)
+            paths = validate_existing_paths(paths)
+            corpus = read_corpus(paths)
         except Exception as exc:
-            print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
+            print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
             return 1
 
     prompt = render_generation_prompt(
@@ -136,12 +144,13 @@ def main() -> int:
             mode="generation",
             primary_text=args.spec,
             system=args.system,
-            context=context,
+            corpus=corpus,
             target=args.target,
             guidelines=get_coworker_guidelines_text(),
             consensus=get_consensus_summary_text(),
             history=get_recent_history_text(),
             autonomous_context=args.autonomous_context or "",
+            use_attached_files=True,
         )
     )
 
@@ -160,6 +169,10 @@ def main() -> int:
             support_lines.extend(["Recent history:", get_recent_history_text().strip(), ""])
         if args.autonomous_context:
             support_lines.extend([args.autonomous_context.strip(), ""])
+        
+        if corpus:
+            support_lines.extend(["Context Files:", corpus, ""])
+            
         support_lines.extend(
             [
                 f"Target path: {args.target}",

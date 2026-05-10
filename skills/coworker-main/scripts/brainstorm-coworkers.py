@@ -24,7 +24,9 @@ try:
     from coworker_lib import (
         WAIT_BANNER,
         CoworkSearch,
+        SwarmOrchestrator,
         build_provider_result,
+        ensure_cowork_init,
         find_skill_root,
         format_result_section,
         infer_project_root,
@@ -95,6 +97,30 @@ def main() -> int:
         default=10,
         help="Preview up to this many non-empty lines from each coworker before buffering the rest",
     )
+    parser.add_argument(
+        "--topology",
+        choices=["flat", "star", "mesh"],
+        default="flat",
+        help="Swarm topology: flat=parallel, star=parallel+central synthesis, mesh=sequential rounds",
+    )
+    parser.add_argument(
+        "--master",
+        choices=["opencode", "goose", "ollama", "gemini"],
+        default=None,
+        help="The primary agent initiating the brainstorm (for role resolution)",
+    )
+    parser.add_argument(
+        "--synthesizer",
+        choices=["opencode", "goose", "ollama", "gemini", "master"],
+        default="master",
+        help="Provider to use for star topology synthesis (default: master)",
+    )
+    parser.add_argument(
+        "--mesh-rounds",
+        type=int,
+        default=1,
+        help="Number of rounds for mesh topology",
+    )
     
     skill_root = find_skill_root()
     main_scripts = skill_root / "coworker-main" / "scripts"
@@ -137,62 +163,40 @@ def main() -> int:
     except Exception:
         pass
 
-    commands = {}
-    if "opencode" in args.providers:
-        cmd = ["python3", str(helpers["opencode"]), "--paths", *args.paths, "--question", args.question, "--dir", args.dir, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
-        if args.pure: cmd.append("--pure")
-        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
-        commands["OPENCODE"] = cmd
+    # Initialize room for star/mesh topologies
+    room_dir = None
+    if args.topology in ("star", "mesh"):
+        root = ensure_cowork_init(project_root)
+        import datetime
+        ts_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_id = f"{ts_str}_brainstorm_{os.getpid()}"
+        room_dir = root / ".cowork" / "rooms" / session_id
+        room_dir.mkdir(parents=True, exist_ok=True)
 
-    if "goose" in args.providers:
-        cmd = ["python3", str(helpers["goose"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
-        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
-        commands["GOOSE"] = cmd
+    orchestrator = SwarmOrchestrator(
+        providers=args.providers,
+        topology=args.topology,
+        room_dir=room_dir or pathlib.Path(tempfile.mkdtemp()),
+        task_scripts=main_scripts,
+        timeout_sec=args.timeout_sec,
+        preview_lines=args.preview_lines,
+        max_parallel=args.max_parallel,
+        synthesizer=args.synthesizer,
+        rounds=args.mesh_rounds,
+        master_provider=args.master,
+    )
 
-    if "ollama" in args.providers:
-        cmd = ["python3", str(helpers["ollama"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
-        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
-        commands["OLLAMA"] = cmd
+    raw_results = orchestrator.run(
+        instruction=args.question,
+        paths=args.paths,
+        autonomous_context=autonomous_context,
+    )
 
-    if "gemini" in args.providers:
-        cmd = ["python3", str(helpers["gemini"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
-        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
-        commands["GEMINI"] = cmd
-
-    print_lock = threading.Lock()
-    results = {}
-
-    def _worker(name: str, cmd: list[str]):
-        rc, out, err, out_head_len, err_head_len = run_with_preview(
-            cmd, 
-            env_bundle=None, 
-            timeout_sec=args.timeout_sec, 
-            preview_lines=args.preview_lines,
-            cwd=project_root,
-            print_lock=print_lock,
-            stdout_preview_label=f"[preview {name} stdout] ",
-            stderr_preview_label=f"[preview {name} stderr] ",
-            wait_banner=WAIT_BANNER
+    results: dict[str, object] = {}
+    for name, (rc, out, err) in raw_results.items():
+        results[name.upper()] = build_provider_result(
+            name.lower(), rc, out, err,
         )
-        return name, build_provider_result(
-            name.lower(),
-            rc,
-            out,
-            err,
-            stdout_head_len=out_head_len,
-            stderr_head_len=err_head_len,
-        )
-
-    if len(commands) > 1 and args.max_parallel > 1:
-        with ThreadPoolExecutor(max_workers=min(args.max_parallel, len(commands))) as executor:
-            futures = [executor.submit(_worker, name, cmd) for name, cmd in commands.items()]
-            for future in futures:
-                name, result = future.result()
-                results[name] = result
-    else:
-        for name, cmd in commands.items():
-            name, result = _worker(name, cmd)
-            results[name] = result
 
     final_output = []
     for name in ["OPENCODE", "GOOSE", "OLLAMA", "GEMINI"]:
@@ -217,6 +221,9 @@ def main() -> int:
             "question": args.question,
             "paths": args.paths,
             "providers": args.providers,
+            "topology": args.topology,
+            "mesh_rounds": args.mesh_rounds if args.topology == "mesh" else None,
+            "synthesizer": args.synthesizer if args.topology == "star" else None,
             "results": {
                 name: {
                     "rc": result.returncode,

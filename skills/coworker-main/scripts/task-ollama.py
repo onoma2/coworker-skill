@@ -26,13 +26,15 @@ from coworker_lib import (
     get_model_for_role,
     get_recent_history_text,
     looks_like_env_failure,
-    looks_like_ollama_failure,
-    read_reference,
+    looks_like_env_failure,
+    read_corpus,
     render_generation_prompt,
     resolve_text_input,
     run_with_preview,
     strip_fences,
-)
+    validate_existing_paths,
+    )
+
 
 
 DEFAULT_SYSTEM = (
@@ -62,7 +64,8 @@ def main() -> int:
         nargs="?",
         help="Positional fallback for the spec text when --spec is omitted",
     )
-    parser.add_argument("--context", help="Optional reference file for style/imports")
+    parser.add_argument("--paths", nargs="*", help="Optional reference files for style/imports")
+    parser.add_argument("--context", help="Alias for the first path (for compatibility)")
     parser.add_argument("--target", required=True, help="Output file path")
     parser.add_argument(
         "--system",
@@ -118,27 +121,34 @@ def main() -> int:
         try:
             search = CoworkSearch()
             args.autonomous_context = search.get_relevant_context(args.spec)
-        except Exception:
-            pass
+        # Unify context/paths
+        paths = args.paths or []
+        if args.context and args.context not in paths:
+            paths.insert(0, args.context)
 
-    context = ""
-    if args.context:
-        try:
-            context = read_reference(args.context)
-        except Exception as exc:
-            print(f"[ERROR: failed to read context file: {exc}]", file=sys.stderr)
-            return 1
+        corpus = ""
+        if paths:
+            try:
+                paths = validate_existing_paths(paths)
+                corpus = read_corpus(paths)
+            except Exception as exc:
+                print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+                return 1
 
-    prompt = render_analysis_prompt(
-        PromptPayload(
-            mode="analysis",
-            primary_text=args.spec,
-            system=args.system,
-            corpus=read_corpus(args.paths),
-            guidelines=get_coworker_guidelines_text(),
-            consensus=get_consensus_summary_text(),
-            history=get_recent_history_text(),
-            autonomous_context=args.autonomous_context or "",
+        prompt = render_generation_prompt(
+            PromptPayload(
+                mode="generation",
+                primary_text=args.spec,
+                system=args.system,
+                corpus=corpus,
+                target=args.target,
+                guidelines=get_coworker_guidelines_text(),
+                consensus=get_consensus_summary_text(),
+                history=get_recent_history_text(),
+                autonomous_context=args.autonomous_context or "",
+            )
+        )
+
             use_attached_files=False,
         )
     )

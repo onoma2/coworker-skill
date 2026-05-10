@@ -169,6 +169,7 @@ def main() -> int:
         returncode,
         out,
         err,
+        model=args.model,
         stdout_head_len=out_head_len,
         stderr_head_len=err_head_len,
     )

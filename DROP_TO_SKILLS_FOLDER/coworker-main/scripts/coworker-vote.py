@@ -185,27 +185,36 @@ def main() -> int:
         except ValueError:
             confidence = 0.0
 
-        votes.append({"name": name, "vote": vote_val, "confidence": confidence})
+        votes.append({
+            "name": name, 
+            "vote": vote_val, 
+            "confidence": confidence,
+            "elo_score": result.elo_score or 1000
+        })
 
-    # Tally
-    approves = [v for v in votes if v["vote"] == "APPROVE"]
-    rejects = [v for v in votes if v["vote"] == "REJECT"]
+    # Tally with Elo-based weighting
+    total_weight = sum(v["elo_score"] for v in votes)
+    weighted_approve = sum(v["elo_score"] for v in votes if v["vote"] == "APPROVE")
+    weighted_reject = sum(v["elo_score"] for v in votes if v["vote"] == "REJECT")
 
     avg_conf = sum(v["confidence"] for v in votes) / len(votes) if votes else 0.0
+    
     if not votes:
         outcome = "NO CONSENSUS (NO USABLE BALLOTS)"
-    elif len(approves) > len(rejects):
+    elif weighted_approve > weighted_reject:
         outcome = "APPROVED"
-    elif len(rejects) > len(approves):
+    elif weighted_reject > weighted_approve:
         outcome = "REJECTED"
     else:
         outcome = "NO CONSENSUS (TIE)"
 
-    print("\n=== VOTE TALLY ===")
+    print("\n=== WEIGHTED VOTE TALLY ===")
     for v in votes:
-        print(f"- {v['name']}: {v['vote']} (Confidence: {v['confidence']})")
+        weight_pct = (v['elo_score'] / total_weight * 100) if total_weight > 0 else 0
+        print(f"- {v['name']}: {v['vote']} (Elo: {v['elo_score']}, Influence: {weight_pct:.1f}%)")
     for failure in provider_failures:
         print(f"- {failure['name']}: {failure['failure_kind'].upper()} (status: {failure['status']})")
+    
     print(f"\nOUTCOME: {outcome}")
     print(f"AVERAGE CONFIDENCE: {avg_conf:.1f}%")
 

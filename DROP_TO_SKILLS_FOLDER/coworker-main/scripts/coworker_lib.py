@@ -147,6 +147,116 @@ def check_recursion_guard():
         print("[FATAL ERROR: Self-Recursion Loop Detected. Agent is trying to call itself.]", file=sys.stderr)
         sys.exit(1)
 
+class LeaderboardEngine:
+    """Programmatic access to fact-based model benchmarks (LMArena)."""
+    
+    LMARENA_URL = "https://raw.githubusercontent.com/fboulnois/llm-leaderboard-csv/main/csv/lmarena_text.csv"
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.cache_path = pathlib.Path.home() / ".gemini" / "leaderboard.json"
+        self._benchmarks: list[dict] = []
+        self._load_cache()
+
+    def get_model_score(self, model_name: str) -> int:
+        """Return the Elo score for a model name, or 1000 if unknown."""
+        c_name = self.canonicalize(model_name)
+        for b in self._benchmarks:
+            if b["canonical"] == c_name:
+                return b["score"]
+        return 1000 # Baseline for unknown/weak models
+
+    def get_best_models(self, provider_models: dict[str, list[str]], limit: int = 2) -> list[tuple[str, str, int]]:
+        """Find the top-ranked models across providers, prioritizing diversity."""
+        ranked = []
+        for provider, models in provider_models.items():
+            for m in models:
+                score = self.get_model_score(m)
+                ranked.append((provider, m, score))
+        
+        ranked.sort(key=lambda x: x[2], reverse=True)
+        return ranked[:limit]
+
+    def canonicalize(self, name: str) -> str:
+        """Normalize model name for matching."""
+        name = name.lower()
+        # Remove common provider prefixes and suffixes
+        name = re.sub(r"^(opencode-go/|byteplus-plan/|ollama/|opencode/)", "", name)
+        name = name.replace(":cloud", "").replace("-latest", "").replace("-preview", "")
+        # Remove dates (e.g. -20250101)
+        name = re.sub(r"-\d{8}", "", name)
+        name = re.sub(r"-\d{4}", "", name)
+        # Remove special chars
+        name = re.sub(r"[^a-z0-9]", "", name)
+        return name
+
+    def refresh_benchmarks(self) -> bool:
+        """Download and cache the latest benchmarks."""
+        try:
+            with urllib.request.urlopen(self.LMARENA_URL, timeout=10) as response:
+                content = response.read().decode("utf-8")
+            
+            import csv
+            reader = csv.DictReader(content.splitlines())
+            self._benchmarks = []
+            for row in reader:
+                try:
+                    self._benchmarks.append({
+                        "model": row["model"],
+                        "score": int(row["arena_score"]),
+                        "canonical": self.canonicalize(row["model"])
+                    })
+                except (KeyError, ValueError):
+                    continue
+            
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.cache_path, "w", encoding="utf-8") as f:
+                json.dump(self._benchmarks, f, indent=2)
+            return True
+        except Exception:
+            return False
+
+    def _load_cache(self):
+        """Load benchmarks from local disk if available."""
+        if self.cache_path.exists():
+            try:
+                with open(self.cache_path, "r", encoding="utf-8") as f:
+                    self._benchmarks = json.load(f)
+            except Exception:
+                self._benchmarks = []
+        
+        if not self._benchmarks:
+            # Attempt one-time fetch if cache is empty
+            self.refresh_benchmarks()
+
+    def discover_local_models(self) -> dict[str, list[str]]:
+        """Query installed providers for their available models."""
+        # For cloud providers, we use hardcoded relevant models
+        discovery = {
+            "gemini": ["gemini-3.1-pro", "gemini-3.1-flash", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
+            "codex": ["o3", "o1", "o1-mini", "gpt-4o", "gpt-4-turbo", "gpt-4"],
+            "goose": ["default"]
+        }
+        
+        # Helper for Ollama
+        if shutil.which("ollama"):
+            try:
+                res = subprocess.run(["ollama", "list"], capture_output=True, text=True, check=True)
+                lines = res.stdout.strip().splitlines()
+                discovery["ollama"] = [line.split()[0] for line in lines[1:] if ":cloud" in line]
+            except Exception: pass
+
+        # Helper for Opencode
+        if shutil.which("opencode"):
+            try:
+                res = subprocess.run(["opencode", "models"], capture_output=True, text=True, check=True)
+                discovery["opencode"] = [line.strip() for line in res.stdout.strip().splitlines() if line.strip().startswith("opencode-go/")]
+            except Exception: pass
+            
+        return discovery
+
+
+
 def visible_text(text: str) -> str:
     return _ANSI_RE.sub("", text).strip()
 
@@ -236,6 +346,8 @@ class ProviderRunResult:
     returncode: int
     stdout: str
     stderr: str
+    model: str | None = None
+    elo_score: int | None = None
     stdout_head_len: int = 0
     stderr_head_len: int = 0
     status: str = "success"
@@ -2308,8 +2420,10 @@ def build_provider_result(
     stdout: str,
     stderr: str,
     *,
+    model: str | None = None,
     stdout_head_len: int = 0,
     stderr_head_len: int = 0,
+    project_root: str | pathlib.Path | None = None,
 ) -> ProviderRunResult:
     failure_kind = classify_provider_failure(
         provider,
@@ -2318,11 +2432,23 @@ def build_provider_result(
         stderr,
     )
     status = "success" if failure_kind is None else "failure"
+    
+    _model = model
+    if not _model:
+        # Heuristic: Resolve model from config based on provider
+        # We assume 'ask' role for general building
+        _model = get_model_for_role(f"ask-{provider}", provider, "")
+    
+    engine = LeaderboardEngine(project_root)
+    elo_score = engine.get_model_score(_model) if _model else 1000
+        
     return ProviderRunResult(
         provider=provider,
         returncode=returncode,
         stdout=stdout,
         stderr=stderr,
+        model=_model,
+        elo_score=elo_score,
         stdout_head_len=stdout_head_len,
         stderr_head_len=stderr_head_len,
         status=status,
@@ -3016,16 +3142,19 @@ class SwarmOrchestrator:
         rounds: int = 1,
         master_provider: str | None = None,
         use_worktrees: bool = False,
+        auto_swarm: bool = False,
     ):
         if topology not in ("flat", "star", "mesh"):
             raise ValueError(f"Unknown topology: {topology}")
-        if topology == "star" and not synthesizer:
-            raise ValueError("star topology requires a synthesizer provider")
-        if not providers:
-            raise ValueError("At least one provider is required")
-
+        
         self.root = find_project_root()
         self.providers = providers
+        if auto_swarm:
+            self.providers = self._resolve_auto_swarm(room_dir)
+
+        if not self.providers:
+            raise ValueError("At least one provider is required")
+
         self.topology = topology
         self.room_dir = room_dir
         self.task_scripts = task_scripts
@@ -3058,6 +3187,28 @@ class SwarmOrchestrator:
         # Explicitly map 'master' and 'synthesizer' to their resolved scripts
         self._script_map["master"] = self._script_map.get(self.master_provider, "ask-gemini.py")
         self._script_map["synthesizer"] = self._script_map.get(self.synthesizer, "ask-gemini.py")
+
+    def _resolve_auto_swarm(self, room_dir: pathlib.Path) -> list[str]:
+        """Auto-select the best providers using the leaderboard."""
+        # Note: room_dir.parent.parent is the project root (.cowork/)
+        engine = LeaderboardEngine(room_dir.parent.parent.parent)
+        local_discovery = engine.discover_local_models()
+        
+        # Get best model for each provider family
+        best_per_family = []
+        for provider, models in local_discovery.items():
+            if not models: continue
+            scores = [(m, engine.get_model_score(m)) for m in models]
+            scores.sort(key=lambda x: x[1], reverse=True)
+            best_per_family.append((provider, scores[0][0], scores[0][1]))
+        
+        # Sort all families by their best model score
+        best_per_family.sort(key=lambda x: x[2], reverse=True)
+        
+        # Take the top 2 divergent providers
+        auto_providers = [x[0] for x in best_per_family[:2]]
+        print(f"[AUTO-SWARM] Selected most capable reasoners: {', '.join(auto_providers)}", file=sys.stderr)
+        return auto_providers
 
     def _helper_path(self, name: str) -> str:
         return str(self.task_scripts / self._script_map[name])

@@ -127,6 +127,11 @@ def main() -> int:
         action="store_true",
         help="Run each provider in an isolated git worktree (prevents file collisions)",
     )
+    parser.add_argument(
+        "--auto-swarm",
+        action="store_true",
+        help="Automatically select the best providers using the leaderboard rankings",
+    )
     
     skill_root = find_skill_root()
     main_scripts = skill_root / "coworker-main" / "scripts"
@@ -189,6 +194,7 @@ def main() -> int:
         rounds=args.mesh_rounds,
         master_provider=args.master,
         use_worktrees=args.use_worktrees,
+        auto_swarm=args.auto_swarm,
     )
 
     raw_results = orchestrator.run(

@@ -188,7 +188,7 @@ def main() -> int:
         rest_out = strip_thought_blocks(out)
         if rest_out.strip():
             print(rest_out.rstrip())
-    result = build_provider_result("ollama", returncode, out, err)
+    result = build_provider_result("ollama", returncode, out, err, model=args.model)
     if not result.ok and err:
         if result.needs_escalation:
             print(

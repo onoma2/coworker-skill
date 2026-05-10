@@ -246,6 +246,7 @@ def main() -> int:
         returncode,
         out,
         err,
+        model=DEFAULT_OPENCODE_MODEL,
         stdout_head_len=out_head_len,
         stderr_head_len=err_head_len,
     )

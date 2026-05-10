@@ -9,6 +9,7 @@ import os
 import pathlib
 import sys
 import datetime
+import shutil
 
 # Bootstrap library path
 lib_dir = pathlib.Path(__file__).resolve().parent
@@ -23,18 +24,58 @@ from coworker_lib import (
     WAIT_BANNER
 )
 
+def print_setup_guide():
+    print("\n\x1b[33m--- COWORKER SETUP GUIDE ---\x1b[0m", file=sys.stderr)
+    print("No AI providers detected on your PATH. Install at least one to continue:\n", file=sys.stderr)
+    print("\x1b[32m1. Gemini (Recommended)\x1b[0m", file=sys.stderr)
+    print("   Run: npm install -g @google/gemini-cli", file=sys.stderr)
+    print("   Auth: export GOOGLE_API_KEY=your_key\n", file=sys.stderr)
+    print("\x1b[32m2. Ollama (Local)\x1b[0m", file=sys.stderr)
+    print("   Download: https://ollama.com", file=sys.stderr)
+    print("   Run: ollama run deepseek-v4-flash:cloud (or any model)\n", file=sys.stderr)
+    print("\x1b[32m3. Opencode\x1b[0m", file=sys.stderr)
+    print("   Run: brew install opencode-go/tap/opencode\n", file=sys.stderr)
+    print("\x1b[32m4. Codex\x1b[0m", file=sys.stderr)
+    print("   Run: npm install -g @openai/codex-cli\n", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Zero-config coworker call.")
     parser.add_argument("prompt", help="The request for the coworker")
     parser.add_argument("--context", nargs="*", help="Optional files to attach")
-    parser.add_argument("--provider", default="gemini", help="Provider to use (gemini, codex, ollama, opencode)")
+    parser.add_argument("--provider", help="Provider to use (gemini, codex, ollama, opencode)")
     parser.add_argument("--all", action="store_true", help="Run as a swarm (brainstorm)")
     args = parser.parse_args()
 
-    # 1. Force Easy Mode
+    # 1. Check for installed providers
+    installed_providers = []
+    for p in ["gemini", "codex", "ollama", "opencode"]:
+        if os.path.exists(shutil.which(p) or "/dev/null"):
+            installed_providers.append(p)
+            
+    if not installed_providers:
+        print_setup_guide()
+        return 1
+
+    # 2. Resolve requested provider
+    provider = args.provider
+    if not provider:
+        # Default to gemini if installed, else first available
+        provider = "gemini" if "gemini" in installed_providers else installed_providers[0]
+        
+    if provider not in ["gemini", "codex", "ollama", "opencode"]:
+        print(f"[ERROR] Unsupported provider: {provider}. Choices: gemini, codex, ollama, opencode", file=sys.stderr)
+        return 1
+
+    if provider not in installed_providers:
+        print(f"[ERROR] Provider '{provider}' is not installed.", file=sys.stderr)
+        print_setup_guide()
+        return 1
+
+    # 3. Force Easy Mode
     os.environ["COWORKER_RIGOR"] = "easy"
     
-    print(f"\x1b[34m[ULTRA-EASY] Stateless execution. No decision recorded in ledger.\x1b[0m", file=sys.stderr)
+    print(f"\x1b[34m[ULTRA-EASY] Stateless execution. Using provider: {provider}\x1b[0m", file=sys.stderr)
     
     # 2. Detect Mode
     mode = detect_mode(args.prompt)
@@ -63,7 +104,7 @@ def main():
         helper = "brainstorm-coworkers.py"
         cmd_args = ["--question", prompt, "--providers", "goose", "codex"]
     else:
-        helper = wrapper_map[mode][args.provider]
+        helper = wrapper_map[mode][provider]
         if mode == "ask":
             cmd_args = ["--question", prompt]
         else:

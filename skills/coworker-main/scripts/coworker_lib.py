@@ -2324,8 +2324,6 @@ def validate_existing_paths(paths: Iterable[str], *, flag: str = "--paths") -> l
             missing.append(raw)
     if missing:
         raise ValueError(f"{flag} contains missing path(s): {', '.join(missing)}")
-    if not resolved:
-        raise ValueError(f"{flag} requires at least one existing path.")
     return resolved
 
 

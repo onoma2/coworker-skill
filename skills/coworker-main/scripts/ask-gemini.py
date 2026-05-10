@@ -52,7 +52,7 @@ def main() -> int:
             "127 missing executable."
         )
     )
-    parser.add_argument("--paths", nargs="+", required=True, help="Files to read")
+    parser.add_argument("--paths", nargs="+", help="Files to read")
     parser.add_argument("--question", help="What to extract or answer")
     parser.add_argument(
         "--question-file",
@@ -102,7 +102,7 @@ def main() -> int:
         print("[ERROR: gemini executable not found]", file=sys.stderr)
         return 127
     try:
-        args.paths = validate_existing_paths(args.paths)
+        args.paths = validate_existing_paths(args.paths or [])
         args.question = resolve_text_input(
             [args.question, args.question_text],
             args.question_file,

@@ -29,6 +29,33 @@ If you prefer a global `coworker` command and a standard installation into your 
 
 ---
 
+## 💬 Natural Language Prompts
+
+You can trigger high-rigor workflows by simply talking to your agent. Here are some examples of how to use the ecosystem in your daily chat:
+
+**Feature Implementation**
+"I need to add a new module for user analytics. Please use the coworker-task skill to generate the code and provide a full verification transcript to confirm the logic is sound."
+
+**Technical Discovery**
+"I'm planning a major architectural change. Could you run a coworker-brainstorm with Goose and Codex to compare a few different approaches and give me a synthesized design document?"
+
+**Team Consensus**
+"We need to settle on a database schema for the new service. Use coworker-vote to get a weighted decision from Gemini and Ollama so we have a formal consensus in the ledger."
+
+**Knowledge Sharing**
+"I want to incorporate the lessons learned from our other projects. Please use coworker-sync to pull the latest technical memory from our shared standards repository on GitHub."
+
+**Project Health**
+"It feels like we're losing focus on the core requirements. Can you use coworker-vision-check to audit the current state of the repo against our primary vision and identify any scope creep?"
+
+**Bug Investigation**
+"This integration error is driving me crazy. Use coworker-grillme to deeply interrogate the codebase, find the root cause, and ask me only the most critical clarifying questions."
+
+**Quick Analysis**
+"I just joined this project and need a high-level overview. Use the universal coworker command to summarize the main components and recent activity for me."
+
+---
+
 ## 📂 Included Skills
 ...
 | Skill | Function |

@@ -128,6 +128,7 @@ def _run_tdd_audit(lib: Any) -> None:
         root = getattr(lib, "find_project_root")()
         auditor = audit_class(root)
         auditor.audit_all_sessions()
+        auditor.audit_commit_drift()
         return
 
     raise RuntimeError("No TDDAuditor found in coworker_lib.py")
@@ -206,11 +207,14 @@ def _watch_loop(poll_interval: float = 5.0) -> int:
             try:
                 auditor = lib.CoworkTDDAuditor(root)
                 auditor.audit_all_sessions()
+                auditor.audit_commit_drift()
 
                 retro = lib.CoworkRetrospective(root)
                 retro.analyze_and_propose()
             except Exception as e:
                 print(f"Background loop error: {e}", file=sys.stderr)
+                import traceback
+                traceback.print_exc(file=sys.stderr)
 
             time.sleep(poll_interval)
 
@@ -280,14 +284,28 @@ def _stop_background() -> int:
 
 def _status() -> int:
     pid = _read_pid()
-    if pid is None:
-        print("stopped")
-        return 0
-    if _is_pid_alive(pid):
+    if pid is not None and _is_pid_alive(pid):
         print(f"running: {pid}")
-        return 0
-    print(f"stale pidfile: {pid}")
-    return 1
+    elif pid is not None:
+        print(f"stale pidfile: {pid}")
+    else:
+        print("stopped")
+        
+    # Also show gaps summary
+    lib = _load_coworker_lib()
+    root = lib.find_project_root()
+    registry = lib.CoworkGapRegistry(root)
+    gaps = [g for g in registry.get_all_gaps() if g.get("status") == "open"]
+    
+    if gaps:
+        print(f"\nOpen Gaps: {len(gaps)}")
+        # Show top 3
+        for g in gaps[:3]:
+            print(f"  [{g['gap_type']}] {g['path']}: {g['description'][:80]}...")
+        if len(gaps) > 3:
+            print(f"  ... and {len(gaps) - 3} more.")
+            
+    return 0 if pid and _is_pid_alive(pid) else 1
 
 
 def _oneshot() -> int:

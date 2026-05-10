@@ -789,7 +789,7 @@ class CoworkGapRegistry:
     def record_gap(self, path: str, gap_type: str, severity: str, session_id: str, description: str):
         """Append a new gap entry to the ledger."""
         entry = {
-            "timestamp": datetime.datetime.now().isoformat(),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "path": path,
             "gap_type": gap_type,
             "severity": severity,
@@ -1458,7 +1458,7 @@ def mark_search_performed(session_id: str, query: str, result_ids: list[str], pr
     proof_path = art_dir / "search-proof.json"
     
     proof = {
-        "timestamp": datetime.datetime.now().isoformat(),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "query": query,
         "result_ids": result_ids
     }
@@ -1599,7 +1599,7 @@ def log_session(
 
     full_state = {
         "id": session_id,
-        "timestamp": datetime.datetime.now().isoformat(),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "schema": schema,
         "config_hash": config_hash,
         **state
@@ -1676,7 +1676,7 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
                 parent_hashes.append(phash)
 
     entry = {
-        "timestamp": datetime.datetime.now().isoformat(),
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "id": decision_id,
         "decision": decision,
         "session": session_id,
@@ -2552,22 +2552,29 @@ class CoworkTDDAuditor:
                     cwd=self.root, capture_output=True, text=True, check=True
                 ).stdout.splitlines()
                 
+                # Filter for core architectural files, excluding noise
                 sensitive_files = [f for f in files if any(p in f for p in [
                     "AGENTS.md", "GEMINI.md", "coworker_lib.py", "skills/", "instructions.d/"
-                ])]
+                ]) and "__pycache__" not in f]
                 
                 if not sensitive_files:
                     continue
                 
-                # Heuristic: does a consensus entry exist that mentions this commit or happens near it?
-                # Or simply, does a consensus entry exist for the current session?
-                # For MVP, we check if any terminal decision was made around the same time
-                commit_dt = datetime.datetime.fromtimestamp(timestamp)
+                # Heuristic: does a consensus entry exist that happens near this commit?
+                commit_dt = datetime.datetime.fromtimestamp(timestamp, tz=datetime.timezone.utc)
                 
                 matching_decision = False
                 for t in terminals:
-                    t_dt = datetime.datetime.fromisoformat(t["timestamp"].replace("Z", "+00:00"))
-                    # Allow a 1-hour window
+                    # Robust UTC parsing
+                    ts_str = t["timestamp"]
+                    if not ts_str.endswith(("Z", "+00:00")):
+                        # Legacy entry was local naive. We assume it was same timezone as current machine
+                        # to avoid false positives, but we normalize it to UTC for comparison.
+                        local_dt = datetime.datetime.fromisoformat(ts_str)
+                        t_dt = local_dt.astimezone(datetime.timezone.utc)
+                    else:
+                        t_dt = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+
                     if abs((t_dt - commit_dt).total_seconds()) < 3600:
                         matching_decision = True
                         break
@@ -2696,7 +2703,7 @@ class StagingArea:
                         continue
         
         new_entry = {
-            "timestamp": datetime.datetime.now().isoformat(),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "provider": provider,
             "patch_path": str(patch_path.relative_to(self.root)),
             "transcript_path": str(transcript_path.relative_to(self.root)),
@@ -2908,7 +2915,7 @@ def write_atomic_turn(room_dir: pathlib.Path, agent_name: str, content: str, tur
     # Wrap in turn metadata
     wrapped_content = (
         f"<!-- {filename} -->\n"
-        f"<turn seq='{turn_number:03d}' agent='{agent_name}' timestamp='{datetime.datetime.now().isoformat()}'>\n"
+        f"<turn seq='{turn_number:03d}' agent='{agent_name}' timestamp='{datetime.datetime.now(datetime.timezone.utc).isoformat()}'>\n"
         f"{content}\n"
         f"</turn>\n"
     )
@@ -3472,7 +3479,7 @@ class CoworkRetrospective:
             "schema": "instruction",
             "title": f"Learned Correction: {pattern_id}",
             "status": "candidate",
-            "created_at": datetime.datetime.now().isoformat(),
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "source_sessions": source_sessions,
             "tags": ["self-learning", "correction"]
         }

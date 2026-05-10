@@ -67,10 +67,59 @@ def get_active_session_id() -> str | None:
     return getattr(_SESSION_STATE, "active_session_id", None) or os.environ.get("COWORK_SESSION_ID")
 
 
+def is_easy_mode() -> bool:
+    """Return True if COWORKER_RIGOR is set to 'easy'."""
+    return os.environ.get("COWORKER_RIGOR") == "easy"
+
+
+def detect_mode(prompt: str) -> str:
+    """Heuristically determine if a prompt is an 'ask' (analysis) or 'task' (edit)."""
+    task_verbs = {
+        "write", "create", "add", "edit", "change", "rename", "refactor", 
+        "fix", "remove", "update", "implement", "generate", "delete"
+    }
+    # Lowercase and split into words
+    words = set(re.findall(r"\w+", prompt.lower()))
+    if words.intersection(task_verbs):
+        return "task"
+    return "ask"
+
+
+def render_stateless_prompt(prompt: str, context_paths: list[str] | None = None) -> str:
+    """Build a minimal grounded prompt for Ultra-Easy Mode, bypassing the vault."""
+    parts = []
+    
+    # 1. Gather Context
+    corpus = ""
+    paths = context_paths or []
+    
+    if not paths:
+        # Heuristic: Auto-attach nearby bootstrap files if no paths specified
+        for fallback in ["README.md", "AGENTS.md", "AGENTS-coworker.md"]:
+            if pathlib.Path(fallback).exists():
+                paths.append(fallback)
+    
+    if paths:
+        try:
+            corpus = read_corpus(paths)
+        except Exception:
+            pass
+
+    if corpus:
+        parts.append(f"Context files provided:\n{corpus}")
+        
+    parts.append(f"User Request: {prompt}")
+    
+    return "\n\n".join(parts)
+
+
 def enforce_vault(func):
     """Decorator to ensure a function is only called within an active session."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
+        if is_easy_mode():
+            return func(*args, **kwargs)
+            
         session_id = get_active_session_id()
         if not session_id:
             raise SessionEnforcementError(

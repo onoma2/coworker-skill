@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import yaml
+from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
@@ -1489,33 +1490,36 @@ def get_consensus_summary_text(limit: int = 10) -> str:
 
 
 def get_coworker_guidelines() -> str:
-    """Read the optional .cowork/AGENTS.md file and return it wrapped in XML tags."""
-    try:
-        root = ensure_cowork_init()
-        agents_path = root / ".cowork" / "AGENTS.md"
-
-        if not agents_path.exists():
-            return ""
-
-        with open(agents_path, "r", encoding="utf-8") as f:
-            content = f.read().strip()
-
-        if not content:
-            return ""
-
-        return f"<repository_guidelines>\n{content}\n</repository_guidelines>\n\n"
-    except Exception:
+    """Read base instructions and modular fragments, returning them wrapped in XML tags."""
+    content = get_coworker_guidelines_text()
+    if not content:
         return ""
+    return f"<repository_guidelines>\n{content}\n</repository_guidelines>\n\n"
 
 
 def get_coworker_guidelines_text() -> str:
-    """Read the optional .cowork/AGENTS.md file as plain text."""
+    """Read the base AGENTS.md and merge all fragments in instructions.d/ as plain text."""
     try:
-        root = ensure_cowork_init()
-        agents_path = root / ".cowork" / "AGENTS.md"
-        if not agents_path.exists():
-            return ""
-        return agents_path.read_text(encoding="utf-8").strip()
+        root = find_project_root()
+        cowork_dir = root / ".cowork"
+        agents_path = cowork_dir / "AGENTS.md"
+        instructions_dir = cowork_dir / "instructions.d"
+
+        parts: list[str] = []
+        if agents_path.exists():
+            parts.append(agents_path.read_text(encoding="utf-8").strip())
+
+        if instructions_dir.exists():
+            for fragment_path in sorted(instructions_dir.glob("*.md")):
+                text = fragment_path.read_text(encoding="utf-8").strip()
+                if text:
+                    # Strip frontmatter if present
+                    if text.startswith("---\n"):
+                        _, body = _split_frontmatter(text)
+                        text = body.strip()
+                    parts.append(text)
+
+        return "\n\n".join(parts).strip()
     except Exception:
         return ""
 
@@ -2744,3 +2748,118 @@ def run_with_preview(
                 signal.signal(signum, handler)
         if env_bundle:
             shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+
+
+class CoworkRetrospective:
+    """Mines gaps and sessions for failure patterns to enable self-learning."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.gaps_path = self.root / ".cowork" / "gaps.jsonl"
+
+    def mine_failure_patterns(self) -> dict[str, dict]:
+        """Aggregate gaps by type and provider to identify recurring issues."""
+        if not self.gaps_path.exists():
+            return {}
+
+        patterns = defaultdict(lambda: defaultdict(lambda: {"count": 0, "sessions": set()}))
+        
+        with open(self.gaps_path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                    gap_type = entry.get("gap_type", "unknown")
+                    session_id = entry.get("session", "unknown")
+                    
+                    # Try to resolve provider from session if not in gap
+                    provider = entry.get("provider")
+                    if not provider:
+                        # Heuristic: extract from session ID (e.g. 2026-05-10-task-gemini-...)
+                        # Session IDs typically follow: YYYY-MM-DD-HHMM-schema-hash or similar
+                        # But in tests we use 2026-05-10-task-codex-0
+                        parts = session_id.split("-")
+                        for p in ("gemini", "ollama", "goose", "opencode", "codex"):
+                            if p in parts:
+                                provider = p
+                                break
+                    
+                    if not provider: provider = "unknown"
+                    
+                    patterns[gap_type][provider]["count"] += 1
+                    patterns[gap_type][provider]["sessions"].add(session_id)
+                except Exception:
+                    continue
+        
+        # Convert sets to sorted lists for JSON/Markdown compatibility
+        results = {}
+        for gt, providers in patterns.items():
+            results[gt] = {}
+            for p, data in providers.items():
+                results[gt][p] = {
+                    "count": data["count"],
+                    "sessions": sorted(list(data["sessions"]))
+                }
+        return results
+
+    def analyze_and_propose(self, threshold: int = 2) -> list[pathlib.Path]:
+        """Analyze failure patterns and use an agent to propose corrections."""
+        patterns = self.mine_failure_patterns()
+        proposed = []
+        
+        for gap_type, providers in patterns.items():
+            for provider, data in providers.items():
+                if data["count"] >= threshold:
+                    # We found a pattern worth correcting
+                    instruction = self._generate_instruction(gap_type, provider, data)
+                    if instruction:
+                        path = self.propose_correction(
+                            pattern_id=f"{provider}-{gap_type}",
+                            instruction=instruction,
+                            source_sessions=data["sessions"]
+                        )
+                        if path:
+                            proposed.append(path)
+        return proposed
+
+    def _generate_instruction(self, gap_type: str, provider: str, data: dict) -> str | None:
+        """Use an agent (prefer Codex) to formulate a behavioral rule from failure data."""
+        # Note: In a real run, this would call ask-codex.py or similar.
+        # For Move 1 MVP, we use hardcoded heuristics for common patterns
+        # and fallback to a simple prompt if needed.
+        
+        heuristics = {
+            "timeout": f"For {provider} analysis tasks, always ensure --timeout-sec is set to at least 600 seconds to allow for deep reasoning.",
+            "missing-verification-transcript": f"When using {provider} for generation tasks, you MUST include a <verification_command> block in your output to satisfy the TDD protocol.",
+            "convergence_failure": f"Avoid large, monolithic changes with {provider}. Prefer smaller, incremental patches to reduce convergence risk."
+        }
+        
+        return heuristics.get(gap_type)
+
+    def propose_correction(self, pattern_id: str, instruction: str, source_sessions: list[str]) -> pathlib.Path | None:
+        """Create a new instruction fragment in .cowork/instructions.d/."""
+        instr_dir = self.root / ".cowork" / "instructions.d"
+        instr_dir.mkdir(exist_ok=True)
+        
+        # Deduplication check
+        for existing in instr_dir.glob("*.md"):
+            try:
+                text = existing.read_text(encoding="utf-8")
+                if instruction in text or check_similarity(instruction, text) > 0.8:
+                    return None # Already exists
+            except Exception:
+                continue
+
+        filename = f"{pattern_id}.md"
+        path = instr_dir / filename
+        
+        content = {
+            "title": f"Learned Correction: {pattern_id}",
+            "status": "candidate",
+            "created_at": datetime.datetime.now().isoformat(),
+            "source_sessions": source_sessions,
+            "tags": ["self-learning", "correction"]
+        }
+        
+        note_text = _render_frontmatter(content) + f"\n{instruction}\n"
+        path.write_text(note_text, encoding="utf-8")
+        return path

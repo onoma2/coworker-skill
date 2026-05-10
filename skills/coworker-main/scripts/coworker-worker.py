@@ -133,6 +133,21 @@ def _run_tdd_audit(lib: Any) -> None:
     raise RuntimeError("No TDDAuditor found in coworker_lib.py")
 
 
+def _run_retrospective(lib: Any) -> None:
+    retro_class = getattr(lib, "CoworkRetrospective", None)
+    if retro_class:
+        root = getattr(lib, "find_project_root")()
+        retro = retro_class(root)
+        proposed = retro.analyze_and_propose()
+        if proposed:
+            print(f"Self-Learning: Proposed {len(proposed)} behavioral corrections.", file=sys.stderr)
+            for p in proposed:
+                print(f"  - {p.relative_to(root)}", file=sys.stderr)
+        return
+
+    raise RuntimeError("No CoworkRetrospective found in coworker_lib.py")
+
+
 def _watch_loop(poll_interval: float = 5.0) -> int:
     _ensure_cowork_dir()
     _clear_stop_signal()
@@ -168,15 +183,19 @@ def _watch_loop(poll_interval: float = 5.0) -> int:
             
             # Record a heartbeat for the main worker process
             watchdog.heartbeat("main-worker")
-            
-            # Periodic background TDD Audit
+
+            # Periodic background maintenance
             try:
                 auditor = lib.CoworkTDDAuditor(root)
-                auditor.audit_sessions()
+                auditor.audit_all_sessions()
+
+                retro = lib.CoworkRetrospective(root)
+                retro.analyze_and_propose()
             except Exception as e:
-                print(f"Audit error: {e}", file=sys.stderr)
-                
+                print(f"Background loop error: {e}", file=sys.stderr)
+
             time.sleep(poll_interval)
+
     finally:
         watcher.stop()
         watchdog.stop()
@@ -257,6 +276,7 @@ def _oneshot() -> int:
     lib = _load_coworker_lib()
     _run_indexing(lib)
     _run_tdd_audit(lib)
+    _run_retrospective(lib)
     print("oneshot complete")
     return 0
 
@@ -269,6 +289,7 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("stop")
     subparsers.add_parser("status")
     subparsers.add_parser("oneshot")
+    subparsers.add_parser("retrospective")
     subparsers.add_parser("_serve")
 
     return parser
@@ -286,6 +307,10 @@ def main(argv: list[str] | None = None) -> int:
         return _status()
     if args.command == "oneshot":
         return _oneshot()
+    if args.command == "retrospective":
+        lib = _load_coworker_lib()
+        _run_retrospective(lib)
+        return 0
     if args.command == "_serve":
         return _watch_loop()
 

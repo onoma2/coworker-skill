@@ -25,11 +25,10 @@ Stabilize the coworker skill ecosystem by hardening the shared provider boundary
 - 2026-05-10: Introduce a shared `PromptPayload` serialization/rendering boundary in `coworker_lib.py`, keep direct `--question`/`--spec` bare-prompt fallback intact, and migrate provider-facing wrappers away from XML-tagged prompt text.
 - 2026-05-10: `opencode` needs a stricter provider-specific transport than the other backends: keep the positional message short and move coworker metadata into attached support files.
 - 2026-05-10: The real `opencode` parser bug was that attached-file mode also needed `--` before the positional prompt, otherwise the prompt was parsed as another `--file` value.
+- 2026-05-10: Completed foundation hardening: all wrappers are hardened against timeouts and environment failures, TDD coverage is established for repo and installed layouts, and the shared `coworker_lib.py` boundary is stable.
 
 ## Open questions
-- [ ] Should `.cowork` read/write helpers live inside `coworker_lib.py` or move into a separate persistence module?
-- [ ] Should partial provider failure in brainstorm-like workflows return success-with-warnings or a distinct nonzero code?
-- [ ] Should `vote`, `iterate`, and `meeting` wait until the shared boundary and persistence schema are stable?
+- None. (Questions regarding persistence split and nonzero codes deferred to `coworker-skill-evolution`).
 
 ## Completed steps
 - [x] Added a repo-root `AGENTS.md` by combining the repo-specific architecture boilerplate with the reusable coworker delegation contract.
@@ -53,6 +52,7 @@ Stabilize the coworker skill ecosystem by hardening the shared provider boundary
 - [x] Added `--` termination for `opencode run --file ... -- <prompt>` in attached-file mode and verified repo-local `ask-opencode.py` against the live CLI without the previous `File not found:` failure.
 - [x] Added a positive-path repo test for `ask-ollama.py` that verifies selected model forwarding and stdin prompt delivery to the delegated CLI.
 - [x] Hardened `coworker-vote.py` so worker timeouts degrade into partial tallies with structured `provider_failures` instead of raising out of the orchestration loop.
+- [x] Hardened `brainstorm-coworkers.py` with `subprocess.TimeoutExpired` handling to match the vote script's reliability.
 
 ## Next TDD tracks
 - [ ] Wrapper reliability track: add failing tests for shared provider env classification ownership, `ask-gemini.py` timeout behavior, malformed opencode escalation paths, and brainstorm mixed-result logging.

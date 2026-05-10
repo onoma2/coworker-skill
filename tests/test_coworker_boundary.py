@@ -288,6 +288,42 @@ def test_validate_consensus_note_against_ledger_detects_drift(tmp_path, monkeypa
     assert coworker_lib.validate_consensus_note_against_ledger("d202", project_root=project_root) is False
 
 
+def test_update_consensus_two_phase_logic(tmp_path, monkeypatch):
+    project_root = tmp_path
+    cowork_dir = project_root / ".cowork"
+    cowork_dir.mkdir()
+    monkeypatch.setattr(coworker_lib, "find_project_root", lambda start=None: project_root)
+
+    # 1. Propose
+    coworker_lib.update_consensus(
+        decision_id="d301",
+        decision="Use FTS5 for search.",
+        session_id="session-123",
+        confidence=0.9,
+        phase="propose"
+    )
+
+    ledger = (cowork_dir / "consensus.jsonl").read_text(encoding="utf-8")
+    assert '"phase": "propose"' in ledger
+    
+    # 2. Summary should skip proposals
+    summary = coworker_lib.get_consensus_summary_text()
+    assert "Use FTS5 for search" not in summary
+
+    # 3. Commit
+    coworker_lib.update_consensus(
+        decision_id="d301",
+        decision="Use FTS5 for search.",
+        session_id="session-123",
+        confidence=0.9,
+        phase="commit"
+    )
+
+    summary = coworker_lib.get_consensus_summary_text()
+    assert "Use FTS5 for search" in summary
+    assert '"phase": "commit"' in (cowork_dir / "consensus.jsonl").read_text(encoding="utf-8")
+
+
 def test_prompt_payload_roundtrips_with_xml_like_content():
     payload = coworker_lib.PromptPayload(
         mode="analysis",

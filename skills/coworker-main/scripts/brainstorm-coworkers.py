@@ -23,6 +23,7 @@ if str(lib_dir) not in sys.path:
 try:
     from coworker_lib import (
         WAIT_BANNER,
+        CoworkSearch,
         build_provider_result,
         find_skill_root,
         format_result_section,
@@ -128,20 +129,35 @@ def main() -> int:
     }
     project_root = infer_project_root(args.paths, fallback=os.getcwd())
 
+    # Perform Autonomous Search once for the entire brainstorm
+    autonomous_context = ""
+    try:
+        search = CoworkSearch(project_root)
+        autonomous_context = search.get_relevant_context(args.question)
+    except Exception:
+        pass
+
     commands = {}
     if "opencode" in args.providers:
         cmd = ["python3", str(helpers["opencode"]), "--paths", *args.paths, "--question", args.question, "--dir", args.dir, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
         if args.pure: cmd.append("--pure")
+        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
         commands["OPENCODE"] = cmd
 
     if "goose" in args.providers:
-        commands["GOOSE"] = ["python3", str(helpers["goose"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        cmd = ["python3", str(helpers["goose"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
+        commands["GOOSE"] = cmd
 
     if "ollama" in args.providers:
-        commands["OLLAMA"] = ["python3", str(helpers["ollama"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        cmd = ["python3", str(helpers["ollama"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
+        commands["OLLAMA"] = cmd
 
     if "gemini" in args.providers:
-        commands["GEMINI"] = ["python3", str(helpers["gemini"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        cmd = ["python3", str(helpers["gemini"]), "--paths", *args.paths, "--question", args.question, "--timeout-sec", str(args.timeout_sec), "--preview-lines", str(args.preview_lines)]
+        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
+        commands["GEMINI"] = cmd
 
     print_lock = threading.Lock()
     results = {}

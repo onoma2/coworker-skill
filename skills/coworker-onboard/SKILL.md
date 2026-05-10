@@ -39,12 +39,13 @@ To ensure the documentation is architecturally sound and maintainable:
 
 ## Workflow
 1. Identify the subsystem or module to be explained.
-2. Choose a runner (`opencode` is preferred for narrative/exploration):
+2. **History Search**: Run `coworker-search.py` for the subsystem name or related tags to find relevant past decisions.
+3. Choose a runner (`opencode` is preferred for narrative/exploration):
 
 ```bash
 python3 ../coworker-main/scripts/ask-opencode.py \
   --paths <files...> \
-  --question "Analyze these files and write an architecturally-focused guide. 1. Identify Component Boundaries. 2. Define Public Interfaces. 3. Trace Data Flow. 4. Explain Core Responsibility and manage Shared State. Use a professional, technical tone."
+  --question "Analyze these files and write an architecturally-focused guide. [CONTEXT: I found these relevant decisions in the vault: <search results>]. 1. Identify Component Boundaries. 2. Define Public Interfaces. 3. Trace Data Flow. 4. Explain Core Responsibility and manage Shared State. Use a professional, technical tone."
 ```
 
 3. Wait for the helper to complete.

@@ -1,16 +1,28 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🔴 [coworker-obsidian-vault] — evolve `.cowork/` into a note-first Obsidian-style knowledge layer while keeping the decision ledger immutable
-**Status:** active
-**Where I stopped:** Added bidirectional semantic links: session notes now render `related_decisions`, and consensus notes now render `discussed_in`, on top of the new notes layer and vault indexes.
-**Next action:** Decide whether to stop here and keep the vault semantics intentionally light, or add one final relationship type such as note-to-note `relates_to`.
+## 🟢 [coworker-autonomous-search] — automate search-augmented retrieval for all orchestrators
+**Status:** done
+**Where I stopped:** Successfully integrated FTS5 vault search into all orchestrators and helpers; verified with a real-world brainstorm run.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
-## 🔴 [coworker-foundation-hardening] — harden shared provider boundary, formalize .cowork persistence, and add skill-contract validation
-**Status:** active
-**Where I stopped:** Added positive-path repo coverage for `ask-ollama.py` prompt/model forwarding and hardened `coworker-vote.py` so worker timeouts degrade into partial tallies with structured `provider_failures` instead of crashing the vote.
-**Next action:** Sync the updated wrappers to `~/.codex/skills` and rerun the installed `coworker-brainstorm` and `coworker-vote` smoke paths against real providers.
+## 🟢 [coworker-skill-evolution] — evolve memory, consensus, and specialized outputs
+**Status:** done
+**Where I stopped:** Implemented and verified FTS5 search indexing, two-phase consensus, severity extraction, and the gap ledger with TDD.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
+## 🟢 [coworker-foundation-hardening] — harden shared provider boundary, formalize .cowork persistence, and add skill-contract validation
+**Status:** done
+**Where I stopped:** Hardened all wrappers against timeouts and environment failures, established TDD coverage for repo and installed layouts, and stabilized the shared `coworker_lib.py` boundary.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
+## 🟢 [coworker-obsidian-vault] — evolve `.cowork/` into a note-first Obsidian-style knowledge layer while keeping the decision ledger immutable
+**Status:** done
+**Where I stopped:** Implemented session/consensus/notes note-first layout, automatic vault indexing, and migration path from legacy history; decided to stop before note-to-note `relates_to` complexity.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ---

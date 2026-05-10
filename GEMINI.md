@@ -35,6 +35,9 @@ This repository is dedicated to designing and implementing "coworker skills" tha
 The following block should be included in the `AGENTS.md` of any repository using these coworker skills:
 
 ### 1. Global Constraints & Safety (The Iron Laws)
+- **Search First:** ALWAYS search the vault (`coworker-search.py` or `get_consensus_summary`) for relevant past decisions before delegating to a coworker. Ground the coworker's prompt in the retrieved architectural "ground truth."
+- **User Independence:** The user NEVER runs scripts directly. All functionality must be exposed through agent tools or automated skills. Do not propose manual script execution as a verification or testing step.
+- **Mandatory Decision Recording:** The primary agent MUST formalize all architectural and high-level technical decisions in the consensus ledger (`coworker-decide.py`). Technical conclusions reached in chat are not "ground truth" until they are committed to the vault.
 - **Primary Agent Ownership:** Do not delegate architecture decisions, high-level debugging strategy, behavioral tradeoffs, or safety-critical reasoning. Use coworkers only for bulk work, exploration, or draft generation.
 - **Adversarial Stance:** When auditing or designing, always adopt a skeptical stance. Prioritize the **Attack Surface** (auth, data loss, race conditions, partial failure). Assume the change can fail in subtle, user-visible ways.
 - **Escalated Recovery:** If a runner fails due to sandbox, logging, or permission issues, retry with `sudo` or an elevated shell before switching runners or falling back to local reading.

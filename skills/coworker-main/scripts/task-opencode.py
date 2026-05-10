@@ -16,6 +16,7 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    CoworkSearch,
     PromptPayload,
     build_opencode_env,
     ensure_binary,
@@ -92,6 +93,10 @@ def main() -> int:
         default=10,
         help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
     )
+    parser.add_argument(
+        "--autonomous-context",
+        help="Extra context from technical memory to ground the generation",
+    )
     args = parser.parse_args()
 
     try:
@@ -109,6 +114,14 @@ def main() -> int:
     except (ValueError, OSError) as exc:
         print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
         return 2
+
+    # Autonomous Search: search the vault if context wasn't explicitly provided
+    if not args.autonomous_context:
+        try:
+            search = CoworkSearch()
+            args.autonomous_context = search.get_relevant_context(args.spec)
+        except Exception:
+            pass
 
     context = ""
     if args.context:
@@ -128,6 +141,7 @@ def main() -> int:
             guidelines=get_coworker_guidelines_text(),
             consensus=get_consensus_summary_text(),
             history=get_recent_history_text(),
+            autonomous_context=args.autonomous_context or "",
         )
     )
 
@@ -144,6 +158,8 @@ def main() -> int:
             support_lines.extend(["Prior decisions:", get_consensus_summary_text().strip(), ""])
         if get_recent_history_text().strip():
             support_lines.extend(["Recent history:", get_recent_history_text().strip(), ""])
+        if args.autonomous_context:
+            support_lines.extend([args.autonomous_context.strip(), ""])
         support_lines.extend(
             [
                 f"Target path: {args.target}",

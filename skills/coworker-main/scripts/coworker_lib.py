@@ -11,6 +11,7 @@ import re
 import selectors
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -82,7 +83,131 @@ class PromptPayload:
     consensus: str = ""
     history: str = ""
     vision: str = ""
+    autonomous_context: str = ""
     use_attached_files: bool = False
+
+
+class CoworkSearch:
+    """Manages SQLite FTS5 search indexing and retrieval for the .cowork vault."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.db_path = self.root / ".cowork" / "search.db"
+        self._init_db()
+
+    def _init_db(self):
+        """Initialize the FTS5 virtual table for search."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.db_path) as conn:
+            # We use an external content-less FTS5 table for flexibility, 
+            # but for now, a simple content table is easier to maintain.
+            conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5("
+                "  id UNINDEXED, "
+                "  content, "
+                "  entities, "
+                "  tokenize='porter unicode61'"
+                ")"
+            )
+
+    @staticmethod
+    def extract_entities(text: str) -> list[str]:
+        """Extract [[wikilinks]] and #tags from text."""
+        wikilinks = re.findall(r"(\[\[[^\]]+\]\])", text)
+        # Tags: # followed by letters/numbers/underscores, not followed by more punctuation immediately
+        tags = re.findall(r"(#[a-zA-Z0-9_]+)", text)
+        return sorted(list(set(wikilinks + tags)))
+
+    def index_note(self, note_id: str, content: str):
+        """Upsert a note into the search index."""
+        entities = " ".join(self.extract_entities(content))
+        with sqlite3.connect(self.db_path) as conn:
+            # FTS5 does not support direct UPSERT easily without a content table, 
+            # so we delete and re-insert.
+            conn.execute("DELETE FROM notes_fts WHERE id = ?", (note_id,))
+            conn.execute(
+                "INSERT INTO notes_fts(id, content, entities) VALUES (?, ?, ?)",
+                (note_id, content, entities),
+            )
+
+    def search(self, query: str, limit: int = 10) -> list[dict[str, str]]:
+        """Search the index and return ranked results."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            # Try exact phrase first
+            safe_query = query.replace('"', '""')
+            rows = conn.execute(
+                "SELECT id, content FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?",
+                (f'"{safe_query}"', limit),
+            ).fetchall()
+            
+            if not rows:
+                # Fallback to individual keywords (ORed)
+                # Remove punctuation and split
+                keywords = re.findall(r"\w+", query)
+                if keywords:
+                    keyword_query = " OR ".join(keywords)
+                    rows = conn.execute(
+                        "SELECT id, content FROM notes_fts WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?",
+                        (keyword_query, limit),
+                    ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    def get_relevant_context(self, query: str, limit: int = 5) -> str:
+        """Search the vault and return a formatted string of relevant past decisions."""
+        results = self.search(query, limit=limit)
+        # Filter for decisions only (consensus/*)
+        decisions = [res for res in results if res["id"].startswith("consensus/")]
+        
+        if not decisions:
+            return ""
+
+        lines = ["GROUND TRUTH (Relevant Past Decisions):", ""]
+        for res in decisions:
+            decision_id = res["id"].split("/")[-1]
+            # Take the first line of content as the summary
+            summary = res["content"].strip().split("\n")[0]
+            lines.append(f"- [{decision_id}] {summary}")
+        
+        return "\n".join(lines) + "\n"
+
+
+class CoworkGapRegistry:
+    """Manages the gaps.jsonl ledger for tracking technical debt and coverage gaps."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.ledger_path = self.root / ".cowork" / "gaps.jsonl"
+
+    def record_gap(self, path: str, gap_type: str, severity: str, session_id: str, description: str):
+        """Append a new gap entry to the ledger."""
+        entry = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "path": path,
+            "gap_type": gap_type,
+            "severity": severity,
+            "session": session_id,
+            "description": description,
+            "status": "open",
+        }
+        with open(self.ledger_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def get_all_gaps(self) -> list[dict[str, object]]:
+        """Read and return all entries from the gaps ledger."""
+        if not self.ledger_path.exists():
+            return []
+        entries = []
+        with open(self.ledger_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        entries.append(json.loads(line))
+                    except Exception:
+                        continue
+        return entries
 
 
 def serialize_prompt_payload(payload: PromptPayload) -> str:
@@ -293,6 +418,7 @@ def _render_consensus_note(entry: dict[str, object]) -> str:
         "decision_id": decision_id,
         "timestamp": entry.get("timestamp"),
         "confidence": entry.get("confidence"),
+        "phase": entry.get("phase", "commit"),
         "session": render_wikilink(f"sessions/{session_id}"),
         "discussed_in": [render_wikilink(f"sessions/{session_id}")],
         "supersedes": entry.get("supersedes", []),
@@ -344,21 +470,33 @@ def _load_consensus_entries(root: pathlib.Path) -> list[dict[str, object]]:
 
 def _rebuild_consensus_index(root: pathlib.Path) -> None:
     consensus_dir = root / ".cowork" / "consensus"
+    if not consensus_dir.exists():
+        return
     note_paths = sorted(
         [path for path in consensus_dir.glob("*.md") if path.name != "Index.md"],
         key=lambda path: path.name,
     )
+    search = CoworkSearch(root)
     lines = ["# Consensus Index", ""]
     for note_path in note_paths:
         text = note_path.read_text(encoding="utf-8")
         frontmatter, body = _split_frontmatter(text)
         decision_id = frontmatter.get("decision_id", note_path.stem)
+        
+        # Index the decision text
+        search.index_note(f"consensus/{decision_id}", body)
+        
         first_decision_line = next(
             (line.removeprefix("- Decision: ").strip() for line in body.splitlines() if line.startswith("- Decision: ")),
             "",
         )
         confidence = frontmatter.get("confidence", "")
-        suffix = f" (Confidence: {confidence})" if confidence else ""
+        phase = frontmatter.get("phase", "commit")
+        suffix_parts = []
+        if confidence: suffix_parts.append(f"Confidence: {confidence}")
+        if phase == "propose": suffix_parts.append("PROPOSAL")
+        
+        suffix = f" ({', '.join(suffix_parts)})" if suffix_parts else ""
         lines.append(f"- {render_wikilink(f'consensus/{decision_id}')} {first_decision_line}{suffix}".rstrip())
     (consensus_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
@@ -369,10 +507,12 @@ def _rebuild_notes_index(root: pathlib.Path) -> None:
         [path for path in notes_dir.glob("*.md") if path.name != "Index.md"],
         key=lambda path: path.name,
     )
+    search = CoworkSearch(root)
     lines = ["# Notes Index", ""]
     for note_path in note_paths:
         text = note_path.read_text(encoding="utf-8")
         frontmatter, body = _split_frontmatter(text)
+        search.index_note(f"notes/{note_path.stem}", body)
         title = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ")), note_path.stem)
         schema = frontmatter.get("schema", "")
         status = frontmatter.get("status", "")
@@ -382,13 +522,34 @@ def _rebuild_notes_index(root: pathlib.Path) -> None:
     (notes_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def _rebuild_sessions_index(root: pathlib.Path) -> None:
+    sessions_dir = root / ".cowork" / "sessions"
+    if not sessions_dir.exists():
+        return
+    note_paths = sorted(
+        [path for path in sessions_dir.glob("*.md") if path.name != "Index.md"],
+        key=lambda path: path.name,
+        reverse=True,
+    )
+    search = CoworkSearch(root)
+    lines = ["# Sessions Index", ""]
+    for note_path in note_paths:
+        text = note_path.read_text(encoding="utf-8")
+        frontmatter, body = _split_frontmatter(text)
+        search.index_note(f"sessions/{note_path.stem}", body)
+        lines.append(f"- {render_wikilink(f'sessions/{note_path.stem}')}")
+    (sessions_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
 def _rebuild_vault_index(root: pathlib.Path) -> None:
+    _rebuild_sessions_index(root)
     sessions_dir = root / ".cowork" / "sessions"
     latest_session = next(iter(sorted(sessions_dir.glob("*.md"), key=lambda path: path.name, reverse=True)), None)
     lines = [
         "# Cowork Vault",
         "",
         f"- {render_wikilink('sessions/' + latest_session.stem)}" if latest_session else "- Latest Session: _None yet_",
+        f"- {render_wikilink('sessions/Index')}",
         f"- {render_wikilink('consensus/Index')}",
         f"- {render_wikilink('notes/Index')}",
         f"- {render_wikilink('VISION.md')}",
@@ -428,6 +589,7 @@ def write_evergreen_note(
         ),
         encoding="utf-8",
     )
+    CoworkSearch(root).index_note(f"notes/{note_id}", body)
     _rebuild_notes_index(root)
     _rebuild_vault_index(root)
     return note_path
@@ -472,6 +634,8 @@ def log_session(
         encoding="utf-8",
     )
 
+    CoworkSearch(root).index_note(f"sessions/{session_id}", transcript)
+
     # Write artifacts
     if artifacts:
         note_art_dir = root / ".cowork" / "artifacts" / session_id
@@ -483,7 +647,7 @@ def log_session(
     return session_id
 
 
-def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None) -> None:
+def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None, phase: str = "commit") -> None:
     """Append a resolved decision to .cowork/consensus.jsonl."""
     root = ensure_cowork_init()
     consensus_path = root / ".cowork" / "consensus.jsonl"
@@ -494,6 +658,7 @@ def update_consensus(decision_id: str, decision: str, session_id: str, confidenc
         "decision": decision,
         "session": session_id,
         "confidence": confidence,
+        "phase": phase,
     }
     if supersedes:
         entry["supersedes"] = supersedes
@@ -729,6 +894,9 @@ def get_consensus_summary(limit: int = 10) -> str:
         for line in recent_lines:
             try:
                 data = json.loads(line)
+                # Skip proposals
+                if data.get("phase") == "propose":
+                    continue
                 decisions.append(
                     f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
                 )
@@ -765,6 +933,9 @@ def get_consensus_summary_text(limit: int = 10) -> str:
         for line in recent_lines:
             try:
                 data = json.loads(line)
+                # Skip proposals
+                if data.get("phase") == "propose":
+                    continue
                 decisions.append(
                     f"- [{data.get('id')}] {data.get('decision')} (Confidence: {data.get('confidence')})"
                 )
@@ -834,6 +1005,8 @@ def render_analysis_prompt(payload: PromptPayload) -> str:
         parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
     if payload.vision.strip():
         parts.extend(["Product vision:", strip_known_structured_tags(payload.vision).strip(), ""])
+    if payload.autonomous_context.strip():
+        parts.extend([payload.autonomous_context.strip(), ""])
     if payload.system.strip():
         parts.extend([payload.system.strip(), ""])
 
@@ -855,6 +1028,8 @@ def render_generation_prompt(payload: PromptPayload) -> str:
         parts.extend(["Prior decisions:", strip_known_structured_tags(payload.consensus).strip(), ""])
     if payload.history.strip():
         parts.extend(["Recent history:", strip_known_structured_tags(payload.history).strip(), ""])
+    if payload.autonomous_context.strip():
+        parts.extend([payload.autonomous_context.strip(), ""])
     if payload.system.strip():
         parts.extend([payload.system.strip(), ""])
 
@@ -1131,6 +1306,28 @@ def extract_sentinel_block(text: str, begin: str, end: str) -> str | None:
         finish = text.index(end, start)
         return text[start:finish].lstrip("\n").rstrip() + "\n"
     return None
+
+
+def extract_all_sentinels(text: str, tags: list[str]) -> dict[str, list[str]]:
+    """Extract all blocks for each tag (e.g., <<<CRITICAL>>>) from text."""
+    results: dict[str, list[str]] = {}
+    for tag in tags:
+        begin = f"<<<{tag}>>>"
+        end = f"<<<{tag}>>>"
+        found = []
+        current = text
+        while begin in current:
+            block = extract_sentinel_block(current, begin, end)
+            if block is None:
+                break
+            found.append(block)
+            # Move past the end sentinel to find more
+            start_idx = current.index(begin) + len(begin)
+            finish_idx = current.index(end, start_idx) + len(end)
+            current = current[finish_idx:]
+        if found:
+            results[tag] = found
+    return results
 
 
 def parse_structured_tags(text: str, tag: str) -> str | None:

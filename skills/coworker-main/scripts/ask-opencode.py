@@ -27,6 +27,7 @@ if str(lib_dir) not in sys.path:
 
 from coworker_lib import (
     WAIT_BANNER,
+    CoworkSearch,
     PromptPayload,
     build_provider_result,
     build_opencode_env,
@@ -113,6 +114,10 @@ def main() -> int:
         help="Kill the delegated CLI if it does not return within this many seconds",
     )
     parser.add_argument(
+        "--autonomous-context",
+        help="Extra context from technical memory to ground the answer",
+    )
+    parser.add_argument(
         "--preview-lines",
         type=int,
         default=10,
@@ -138,6 +143,15 @@ def main() -> int:
                 direct_flag="--question",
                 file_flag="--question-file",
             )
+            
+            # Autonomous Search: search the vault if context wasn't explicitly provided
+            if not args.autonomous_context:
+                try:
+                    search = CoworkSearch()
+                    args.autonomous_context = search.get_relevant_context(args.question)
+                except Exception:
+                    pass
+
             payload = PromptPayload(
                 mode="analysis",
                 primary_text=args.question,
@@ -145,6 +159,7 @@ def main() -> int:
                 guidelines=get_coworker_guidelines_text(),
                 consensus=get_consensus_summary_text(),
                 history=get_recent_history_text(),
+                autonomous_context=args.autonomous_context or "",
                 use_attached_files=not args.inline_corpus,
             )
     except (ValueError, OSError) as exc:
@@ -164,6 +179,8 @@ def main() -> int:
             support_lines.extend(["Prior decisions:", payload.consensus.strip(), ""])
         if payload.history.strip():
             support_lines.extend(["Recent history:", payload.history.strip(), ""])
+        if payload.autonomous_context.strip():
+            support_lines.extend([payload.autonomous_context.strip(), ""])
         support_lines.extend(
             [
                 "Question:",

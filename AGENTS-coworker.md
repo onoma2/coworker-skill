@@ -12,45 +12,54 @@ Assumptions:
 
 ```md
 ### 1. Global Constraints & Safety (The Iron Laws)
+- **Search First:** ALWAYS search the vault (`coworker-search.py` or `get_consensus_summary`) for relevant past decisions before delegating to a coworker. Ground the coworker's prompt in the retrieved architectural "ground truth."
+- **User Independence:** The user NEVER runs scripts directly. All functionality must be exposed through agent tools or automated skills. Do not propose manual script execution as a verification or testing step.
+- **Mandatory Decision Recording:** The primary agent MUST formalize all architectural and high-level technical decisions in the consensus ledger (`coworker-decide.py`). Technical conclusions reached in chat are not "ground truth" until they are committed to the vault.
 - **Primary Agent Ownership:** Do not delegate architecture decisions, high-level debugging strategy, behavioral tradeoffs, or safety-critical reasoning. Use coworkers only for bulk work, exploration, or draft generation.
-- **Persistence & Memory:** Favor skills that log to `.cowork/history/`. Before starting a task, check `.cowork/consensus.jsonl` for relevant prior decisions to ensure continuity and avoid repeating mistakes.
 - **Adversarial Stance:** When auditing or designing, always adopt a skeptical stance. Prioritize the **Attack Surface** (auth, data loss, race conditions, partial failure). Assume the change can fail in subtle, user-visible ways.
+- **Escalated Recovery:** If a runner fails due to sandbox, logging, or permission issues, retry with `sudo` or an elevated shell before switching runners or falling back to local reading.
 - **Context Preservation:** Always resolve a small, bounded file set (1-5 files) locally before delegating. Do not pass repo-wide context to coworkers.
 
 ### 2. Runner Selection Protocol
 - **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
-- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama uses `:cloud` models).
+- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
 
 ### 3. Modular Skill Contracts
 
-#### [Execution] `coworker-task` (ask / generate)
+#### [Execution] `coworker-task`
 - **Input:** Task spec + explicit reference file.
-- **Gate (Stop-Gate Verification):** Mandate a **Verification Transcript** (commands used + success output). Specifically challenge the latest changes for second-order failures (e.g., race conditions, stale state).
+- **Output:** Code artifact (tests, boilerplate, config).
+- **Gate (Stop-Gate Verification):** Mandate a **Verification Transcript** (commands used + success output). Specifically challenge the latest changes for second-order failures (e.g., race conditions, stale state) and empty-state behavior.
 
-#### [Consensus] `coworker-vote`
-- **Input:** Proposal/Decision + 2-3 providers.
-- **Output:** Weighted consensus outcome (APPROVED/REJECTED) with confidence scores.
-- **Action:** If approved, persist the decision ID to the `consensus.jsonl` ledger.
-
-#### [Refinement] `coworker-iterate` / `coworker-meeting`
-- **Input:** Complex task or multi-perspective topic.
-- **Pattern:** Sequential "Blackboard" interaction. Each turn must read the previous `room_context` in the session directory before responding.
-- **Convergence:** Break the loop if `similarity` between turns exceeds 0.95.
-
-#### [Integrity] `coworker-vision-check`
-- **Input:** `.cowork/VISION.md`.
-- **Output:** Parity, Drift, and Scope Creep metrics.
-- **Adversary:** Detect if the vision manifest is being retroactively updated to justify creep.
+#### [Discovery] `coworker-brainstorm` (Design Synthesizer)
+- **Input:** Interrogation question requiring 2-3 technical approaches + **Adversarial Pass**.
+- **Output:** Analysis of Architecture, Data Flow, and potential failure modes.
+- **Gate:** Synthesize into a formal **Design Doc** (Architecture, Data Flow, Error Handling). Do not dump raw agent output.
 
 #### [Discovery] `coworker-grillme`
 - **Input:** Plan/spec for interrogation.
 - **Output:** Dependency-ordered question tree.
-- **Gate (Evidence-First):** For bugs, prioritize root cause evidence (errors, logs, repro steps) before fix preferences.
+- **Gate (Evidence-First):** For bugs, prioritize root cause evidence (errors, logs, repro steps) before fix preferences. Ask only the distilled high-leverage questions locally.
+
+#### [Validation] `coworker-audit`
+- **Input:** Audit target (Security, Performance, Style) + 3-7 files.
+- **Output:** Findings list with severity ratings and pattern deviations.
+- **Gate (Pattern Analysis):** Coworkers MUST identify working examples of the same pattern in the codebase and explain deviations to reduce false positives.
+
+#### [Onboarding] `coworker-onboard`
+- **Input:** Subsystem entry points + core logic files.
+- **Output:** Architecture summary / newcomer guide.
+- **Gate (Design for Isolation):** Guides MUST identify Component Boundaries, Public Interfaces, and Shared State management.
+
+#### [Validation] `coworker-testmatrix`
+- **Input:** Source file + optional style reference file.
+- **Output:** Exhaustive matrix of test cases and boundary conditions.
+- **Gate (Test Boundaries):** Merge unique cases from both agents; ensure assertions follow project conventions.
 
 ### 4. Synchronization Protocol
 - **Blocking Mode:** Treat all coworker runs as blocking steps. Do not start local implementation or deep inspection while wrappers are active.
-- **Brainstorm Wait:** Wait for ALL enabled runs to reach a terminal state before synthesizing. 
-- **Recall:** Always use `strip_thought_blocks()` when reading previous coworker history to save context tokens.
+- **Brainstorm Wait:** When using `coworker-brainstorm`, wait for BOTH runs to reach a terminal state before synthesizing.
+- **Single-Agent Fallback:** If one agent in a dual-run fails after escalation, report the failure and synthesize from the survivor.
 ```
 
 ## Minimal Trigger Examples

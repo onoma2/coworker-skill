@@ -10,8 +10,7 @@ import sys
 lib_dir = pathlib.Path(__file__).resolve().parent
 if str(lib_dir) not in sys.path:
     sys.path.insert(0, str(lib_dir))
-
-from coworker_lib import CoworkSearch
+from coworker_lib import CoworkSearch, get_active_session_id, mark_search_performed
 
 def main():
     parser = argparse.ArgumentParser(description="Search the .cowork vault using FTS5")
@@ -22,7 +21,14 @@ def main():
     search = CoworkSearch()
     results = search.search(args.query, limit=args.limit)
 
+    # Record proof if in a session
+    session_id = get_active_session_id()
+    if session_id:
+        result_ids = [res['id'] for res in results]
+        mark_search_performed(session_id, args.query, result_ids)
+
     if not results:
+...
         print(f"No results found for '{args.query}'.")
         return
 

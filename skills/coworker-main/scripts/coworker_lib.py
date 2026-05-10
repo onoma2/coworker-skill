@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import datetime
 import base64
+import contextlib
+import datetime
+import functools
 import hashlib
 import json
 import os
@@ -32,6 +34,51 @@ WAIT_BANNER = (
     "DO NOT CONTINUE LOCAL ANALYSIS OR IMPLEMENTATION."
 )
 WAIT_REMINDER_SEC = 20
+
+
+class SessionEnforcementError(Exception):
+    """Raised when a critical library function is called without an active session."""
+    pass
+
+
+_SESSION_STATE = threading.local()
+
+
+@contextlib.contextmanager
+def activate_session(session_id: str):
+    """Context manager to set the active session ID for the current thread."""
+    previous = getattr(_SESSION_STATE, "active_session_id", None)
+    _SESSION_STATE.active_session_id = session_id
+    # Also set in environment for subprocesses
+    old_env = os.environ.get("COWORK_SESSION_ID")
+    os.environ["COWORK_SESSION_ID"] = session_id
+    try:
+        yield
+    finally:
+        _SESSION_STATE.active_session_id = previous
+        if old_env is None:
+            os.environ.pop("COWORK_SESSION_ID", None)
+        else:
+            os.environ["COWORK_SESSION_ID"] = old_env
+
+
+def get_active_session_id() -> str | None:
+    """Return the active session ID from thread-local state or environment."""
+    return getattr(_SESSION_STATE, "active_session_id", None) or os.environ.get("COWORK_SESSION_ID")
+
+
+def enforce_vault(func):
+    """Decorator to ensure a function is only called within an active session."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        session_id = get_active_session_id()
+        if not session_id:
+            raise SessionEnforcementError(
+                f"Active session required for '{func.__name__}'. "
+                "Ensure you are calling this from within a logged coworker session or an 'activate_session' context."
+            )
+        return func(*args, **kwargs)
+    return wrapper
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -1323,6 +1370,28 @@ def _rebuild_notes_index(root: pathlib.Path) -> None:
     (notes_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def mark_search_performed(session_id: str, query: str, result_ids: list[str], project_root: str | pathlib.Path | None = None) -> None:
+    """Record a proof-of-search artifact for the current session."""
+    root = find_project_root(project_root)
+    art_dir = root / ".cowork" / "artifacts" / session_id
+    art_dir.mkdir(parents=True, exist_ok=True)
+    proof_path = art_dir / "search-proof.json"
+    
+    proof = {
+        "timestamp": datetime.datetime.now().isoformat(),
+        "query": query,
+        "result_ids": result_ids
+    }
+    proof_path.write_text(json.dumps(proof, indent=2), encoding="utf-8")
+
+
+def has_search_proof(session_id: str, project_root: str | pathlib.Path | None = None) -> bool:
+    """Check if a proof-of-search exists for the current session."""
+    root = find_project_root(project_root)
+    proof_path = root / ".cowork" / "artifacts" / session_id / "search-proof.json"
+    return proof_path.exists()
+
+
 def _rebuild_profiles_index(root: pathlib.Path) -> None:
     """Generate Index.md for the profiles directory."""
     profiles_dir = root / ".cowork" / "profiles"
@@ -1479,6 +1548,7 @@ def log_session(
     return session_id
 
 
+@enforce_vault
 def update_consensus(decision_id: str, decision: str, session_id: str, confidence: float, supersedes: list[str] | None = None, phase: str = "commit", project_root: str | pathlib.Path | None = None) -> None:
     """Append a resolved decision to .cowork/consensus.jsonl with causal metadata."""
     root = ensure_cowork_init(project_root)
@@ -1866,10 +1936,26 @@ def render_analysis_prompt(payload: PromptPayload) -> str:
     # Initialize Budget Manager
     budget = TokenBudgetManager(token_limit=8000)
     
+    # Automated Grounding (Search First)
+    session_id = get_active_session_id()
+    auto_search_context = ""
+    if session_id and not has_search_proof(session_id):
+        try:
+            search = CoworkSearch()
+            auto_search_context = search.get_relevant_context(payload.primary_text)
+            if auto_search_context.strip():
+                auto_search_context = f"GROUND TRUTH (Auto-Injected Search First):\n{auto_search_context}"
+        except Exception:
+            pass
+
     if payload.guidelines.strip():
         parts.append(f"Repository guidelines:\n{strip_known_structured_tags(payload.guidelines).strip()}")
     if payload.consensus.strip():
         parts.append(f"Prior decisions:\n{strip_known_structured_tags(payload.consensus).strip()}")
+    
+    if auto_search_context:
+        parts.append(auto_search_context)
+
     if payload.vision.strip():
         parts.append(f"Product vision:\n{strip_known_structured_tags(payload.vision).strip()}")
     
@@ -1901,10 +1987,26 @@ def render_generation_prompt(payload: PromptPayload) -> str:
     parts: list[str] = []
     budget = TokenBudgetManager(token_limit=8000)
     
+    # Automated Grounding (Search First)
+    session_id = get_active_session_id()
+    auto_search_context = ""
+    if session_id and not has_search_proof(session_id):
+        try:
+            search = CoworkSearch()
+            auto_search_context = search.get_relevant_context(payload.primary_text)
+            if auto_search_context.strip():
+                auto_search_context = f"GROUND TRUTH (Auto-Injected Search First):\n{auto_search_context}"
+        except Exception:
+            pass
+
     if payload.guidelines.strip():
         parts.append(f"Repository guidelines:\n{strip_known_structured_tags(payload.guidelines).strip()}")
     if payload.consensus.strip():
         parts.append(f"Prior decisions:\n{strip_known_structured_tags(payload.consensus).strip()}")
+    
+    if auto_search_context:
+        parts.append(auto_search_context)
+
     if payload.vision.strip():
         parts.append(f"Product vision:\n{strip_known_structured_tags(payload.vision).strip()}")
     
@@ -2342,6 +2444,76 @@ class CoworkTDDAuditor:
                 gaps.append(sg)
         return gaps
 
+    def audit_commit_drift(self, limit: int = 10) -> list[dict]:
+        """Inspect recent commits for architecture changes without matching decisions."""
+        try:
+            # 1. Get recent commits and their changed files
+            # Format: %H (hash) %ct (committer date) %s (subject)
+            output = subprocess.run(
+                ["git", "log", "--format=%H %ct %s", f"-n {limit}"],
+                cwd=self.root, capture_output=True, text=True, check=True
+            ).stdout
+            
+            gaps = []
+            registry = CoworkGapRegistry(self.root)
+            dag = CoworkConsensus(self.root)
+            
+            # Load all decisions to check for matching sessions/timestamps
+            terminals = dag.get_terminal_decisions()
+            
+            for line in output.splitlines():
+                if not line.strip(): continue
+                parts = line.split(" ", 2)
+                chash = parts[0]
+                timestamp = int(parts[1])
+                subject = parts[2]
+                
+                # Check if commit touches sensitive files
+                files = subprocess.run(
+                    ["git", "show", "--name-only", "--format=", chash],
+                    cwd=self.root, capture_output=True, text=True, check=True
+                ).stdout.splitlines()
+                
+                sensitive_files = [f for f in files if any(p in f for p in [
+                    "AGENTS.md", "GEMINI.md", "coworker_lib.py", "skills/", "instructions.d/"
+                ])]
+                
+                if not sensitive_files:
+                    continue
+                
+                # Heuristic: does a consensus entry exist that mentions this commit or happens near it?
+                # Or simply, does a consensus entry exist for the current session?
+                # For MVP, we check if any terminal decision was made around the same time
+                commit_dt = datetime.datetime.fromtimestamp(timestamp)
+                
+                matching_decision = False
+                for t in terminals:
+                    t_dt = datetime.datetime.fromisoformat(t["timestamp"].replace("Z", "+00:00"))
+                    # Allow a 1-hour window
+                    if abs((t_dt - commit_dt).total_seconds()) < 3600:
+                        matching_decision = True
+                        break
+                
+                if not matching_decision:
+                    gap = {
+                        "gap_type": "decision-not-ledgered",
+                        "severity": "high",
+                        "path": sensitive_files[0],
+                        "description": f"Commit {chash[:8]} ('{subject}') modified sensitive files but has no matching consensus entry."
+                    }
+                    registry.record_gap(
+                        path=gap["path"],
+                        gap_type=gap["gap_type"],
+                        severity=gap["severity"],
+                        session_id=chash[:8],
+                        description=gap["description"]
+                    )
+                    gaps.append(gap)
+            
+            return gaps
+        except Exception:
+            return []
+
 
 
 class WorktreeManager:
@@ -2590,6 +2762,7 @@ class StaleFileError(Exception):
     pass
 
 
+@enforce_vault
 def safe_file_write(path: str | pathlib.Path, content: str, project_root: str | pathlib.Path | None = None) -> None:
     """Write content to a file, aborting if the file has uncommitted git changes."""
     root = find_project_root(project_root)
@@ -2779,12 +2952,16 @@ class SwarmOrchestrator:
         if autonomous_context:
             cmd.extend(["--autonomous-context", autonomous_context])
 
+        # Inject session ID into coworker environment
+        _env = env_bundle.env if env_bundle else os.environ.copy()
+        _env["COWORK_SESSION_ID"] = self.room_dir.name
+
         _cwd = cwd or os.getcwd()
 
         try:
             rc, out, err, _, _ = run_with_preview(
                 cmd,
-                env_bundle=env_bundle,
+                env_bundle=EnvBundle(base_dir=pathlib.Path(tempfile.mkdtemp()), env=_env) if not env_bundle else env_bundle,
                 timeout_sec=self.timeout_sec,
                 preview_lines=self.preview_lines,
                 cwd=_cwd,

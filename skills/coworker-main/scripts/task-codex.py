@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""Delegate boilerplate generation to `codex exec`.
-
-This keeps the user's original Kimi-style interface:
-  - ask for a specific file to be written
-  - get back a single file content block
-"""
+"""Delegate boilerplate generation to `codex exec`."""
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import pathlib
 import subprocess
@@ -25,6 +21,7 @@ from coworker_lib import (
     CoworkSearch,
     PromptPayload,
     XMLSchemaValidator,
+    activate_session,
     build_provider_result,
     build_codex_env,
     check_recursion_guard,
@@ -106,130 +103,134 @@ def main() -> int:
     # 0. Recursion Guard
     check_recursion_guard()
 
-    try:
-        args.codex_bin = ensure_binary(args.codex_bin)
-    except FileNotFoundError:
-        print(f"[ENVIRONMENT ERROR: {args.codex_bin} not found on PATH]", file=sys.stderr)
-        return 127
+    # Integrity Sentinel: Ensure a session is active for safe_file_write
+    session_id = os.environ.get("COWORK_SESSION_ID") or f"task-codex-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
 
-    try:
-        args.spec = resolve_text_input(
-            [args.spec, args.spec_text],
-            args.spec_file,
-            direct_flag="--spec",
-            file_flag="--spec-file",
-        )
-        
-        # Autonomous Search
-        if not args.autonomous_context:
+    with activate_session(session_id):
+        try:
+            args.codex_bin = ensure_binary(args.codex_bin)
+        except FileNotFoundError:
+            print(f"[ENVIRONMENT ERROR: {args.codex_bin} not found on PATH]", file=sys.stderr)
+            return 127
+
+        try:
+            args.spec = resolve_text_input(
+                [args.spec, args.spec_text],
+                args.spec_file,
+                direct_flag="--spec",
+                file_flag="--spec-file",
+            )
+            
+            # Autonomous Search
+            if not args.autonomous_context:
+                try:
+                    search = CoworkSearch()
+                    args.autonomous_context = search.get_relevant_context(args.spec)
+                except Exception:
+                    pass
+
+        except (ValueError, OSError) as exc:
+            print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
+            return 2
+
+        # Unify context/paths
+        paths = args.paths or []
+        if args.context and args.context not in paths:
+            paths.insert(0, args.context)
+
+        corpus = ""
+        if paths:
             try:
-                search = CoworkSearch()
-                args.autonomous_context = search.get_relevant_context(args.spec)
-            except Exception:
-                pass
+                paths = validate_existing_paths(paths)
+                corpus = read_corpus(paths)
+            except Exception as exc:
+                print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+                return 1
 
-    except (ValueError, OSError) as exc:
-        print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
-        return 2
+        # 1. Resolve Model
+        model = args.model or get_model_for_role("task-codex", "codex", "")
 
-    # Unify context/paths
-    paths = args.paths or []
-    if args.context and args.context not in paths:
-        paths.insert(0, args.context)
-
-    corpus = ""
-    if paths:
-        try:
-            paths = validate_existing_paths(paths)
-            corpus = read_corpus(paths)
-        except Exception as exc:
-            print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
-            return 1
-
-    # 1. Resolve Model
-    model = args.model or get_model_for_role("task-codex", "codex", "")
-
-    # 2. Render Prompt
-    prompt = render_generation_prompt(
-        PromptPayload(
-            mode="generation",
-            primary_text=args.spec,
-            system=args.system,
-            corpus=corpus,
-            target=args.target,
-            guidelines=get_coworker_guidelines_text(),
-            consensus=get_consensus_summary_text(),
-            history=get_recent_history_text(),
-            autonomous_context=args.autonomous_context or "",
-        )
-    )
-
-    # 3. Setup Isolated Environment
-    env_bundle = build_codex_env("codex")
-    
-    # 4. Write prompt to a temp file for reliable redirection
-    prompt_file = env_bundle.base_dir / "prompt.txt"
-    prompt_file.write_text(prompt, encoding="utf-8")
-
-    # 5. Execute Headless Codex
-    cmd_str = f"{args.codex_bin} exec - < {prompt_file}"
-    if model:
-        cmd_str += f" --model {model}"
-
-    try:
-        returncode, out, err, out_head_len, err_head_len = run_with_preview(
-            ["bash", "-c", cmd_str],
-            env_bundle,
-            args.timeout_sec,
-            args.preview_lines,
-            cwd=os.getcwd(),
-            wait_banner=WAIT_BANNER
+        # 2. Render Prompt
+        prompt = render_generation_prompt(
+            PromptPayload(
+                mode="generation",
+                primary_text=args.spec,
+                system=args.system,
+                corpus=corpus,
+                target=args.target,
+                guidelines=get_coworker_guidelines_text(),
+                consensus=get_consensus_summary_text(),
+                history=get_recent_history_text(),
+                autonomous_context=args.autonomous_context or "",
+            )
         )
 
-        result = build_provider_result(
-            "codex",
-            returncode,
-            out,
-            err,
-            stdout_head_len=out_head_len,
-            stderr_head_len=err_head_len,
-        )
-
-        if not result.ok:
-            if result.failure_kind == "environment":
-                print(f"[ENVIRONMENT ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
-            elif result.failure_kind == "provider":
-                print(f"[PROVIDER ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
-            else:
-                print(f"[RUNTIME ERROR: exit code {returncode}]", file=sys.stderr)
-                if err[err_head_len:]:
-                    print(err[err_head_len:].rstrip(), file=sys.stderr)
-            return returncode
-
-        # 6. XML Schema Validation
-        validator = XMLSchemaValidator(required_tags=["verification_command"])
-        if not validator.validate(result.stdout):
-            print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
-            print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
-            return 1
-
-        content = strip_fences(result.stdout)
-        target = pathlib.Path(args.target)
+        # 3. Setup Isolated Environment
+        env_bundle = build_codex_env("codex")
         
+        # 4. Write prompt to a temp file for reliable redirection
+        prompt_file = env_bundle.base_dir / "prompt.txt"
+        prompt_file.write_text(prompt, encoding="utf-8")
+
+        # 5. Execute Headless Codex
+        cmd_str = f"{args.codex_bin} exec - < {prompt_file}"
+        if model:
+            cmd_str += f" --model {model}"
+
         try:
-            safe_file_write(target, content)
-            print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
-        except StaleFileError as exc:
-            print(f"[ERROR: {exc}]", file=sys.stderr)
-            return 1
+            returncode, out, err, out_head_len, err_head_len = run_with_preview(
+                ["bash", "-c", cmd_str],
+                env_bundle,
+                args.timeout_sec,
+                args.preview_lines,
+                cwd=os.getcwd(),
+                wait_banner=WAIT_BANNER
+            )
 
-        if err[err_head_len:]:
-            print(err[err_head_len:].rstrip(), file=sys.stderr)
-        return 0
+            result = build_provider_result(
+                "codex",
+                returncode,
+                out,
+                err,
+                stdout_head_len=out_head_len,
+                stderr_head_len=err_head_len,
+            )
 
-    finally:
-        if env_bundle:
-            shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+            if not result.ok:
+                if result.failure_kind == "environment":
+                    print(f"[ENVIRONMENT ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
+                elif result.failure_kind == "provider":
+                    print(f"[PROVIDER ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
+                else:
+                    print(f"[RUNTIME ERROR: exit code {returncode}]", file=sys.stderr)
+                    if err[err_head_len:]:
+                        print(err[err_head_len:].rstrip(), file=sys.stderr)
+                return returncode
+
+            # 6. XML Schema Validation
+            validator = XMLSchemaValidator(required_tags=["verification_command"])
+            if not validator.validate(result.stdout):
+                print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
+                print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
+                return 1
+
+            content = strip_fences(result.stdout)
+            target = pathlib.Path(args.target)
+            
+            try:
+                safe_file_write(target, content)
+                print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
+            except StaleFileError as exc:
+                print(f"[ERROR: {exc}]", file=sys.stderr)
+                return 1
+
+            if err[err_head_len:]:
+                print(err[err_head_len:].rstrip(), file=sys.stderr)
+            return 0
+
+        finally:
+            if env_bundle:
+                shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

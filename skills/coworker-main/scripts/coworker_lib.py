@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import yaml
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 
@@ -402,22 +403,65 @@ def find_skill_root() -> pathlib.Path:
 
 
 def load_config(root: pathlib.Path | None = None) -> dict[str, object]:
-    """Read and return the merged project and global configuration."""
+    """Read and return the merged project and global configuration from JSON and Markdown profiles."""
     try:
         if root is None:
             root = ensure_cowork_init()
         
+        # 1. Start with JSON config paths
         config_paths = [root / ".cowork" / "config.json"]
         skill_root = find_skill_root()
         config_paths.append(skill_root / "coworker-main" / "config.json")
 
-        merged_config = {}
+        merged_config = {
+            "master": "gemini",
+            "models": {},
+            "roles": {}
+        }
+        
         for config_path in reversed(config_paths): # Global first, then local override
             if not config_path.exists():
                 continue
             with open(config_path, "r", encoding="utf-8") as f:
-                config = json.load(f)
-                merged_config.update(config)
+                try:
+                    config = json.load(f)
+                    # Deep merge models and roles
+                    if "models" in config: merged_config["models"].update(config["models"])
+                    if "roles" in config: merged_config["roles"].update(config["roles"])
+                    if "master" in config: merged_config["master"] = config["master"]
+                except Exception:
+                    continue
+        
+        # 2. Layer in Markdown Profiles
+        profiles_dir = root / ".cowork" / "profiles"
+        if profiles_dir.exists():
+            for profile_path in sorted(profiles_dir.glob("*.md")):
+                if profile_path.name == "Index.md":
+                    continue
+                try:
+                    text = profile_path.read_text(encoding="utf-8")
+                    frontmatter, _ = _split_frontmatter(text)
+                    provider_name = frontmatter.get("name", profile_path.stem)
+                    
+                    # Merge models
+                    if "models" in frontmatter:
+                        if provider_name not in merged_config["models"]:
+                            merged_config["models"][provider_name] = {}
+                        # Normalize keys to strings for YAML compatibility
+                        normalized_models = {str(k): v for k, v in frontmatter["models"].items()}
+                        merged_config["models"][provider_name].update(normalized_models)
+                    
+                    # Merge roles
+                    if "roles" in frontmatter:
+                        merged_config["roles"].update(frontmatter["roles"])
+                    
+                    # Resolve master (support both boolean and string "true")
+                    master_val = frontmatter.get("master")
+                    if master_val is True or str(master_val).lower() == "true":
+                        merged_config["master"] = provider_name
+                except Exception:
+                    continue
+
         return merged_config
     except Exception:
         return {}
@@ -429,13 +473,15 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
     cowork_dir = root / ".cowork"
 
     # Only initialize if we are in a proper project (has .git or already has .cowork)
-    if not (root / ".git").exists() and not cowork_dir.exists():
+    # UNLESS a root_hint was explicitly provided (usually for tests/initialization)
+    if not root_hint and not (root / ".git").exists() and not cowork_dir.exists():
         return root
 
     cowork_dir.mkdir(exist_ok=True)
-    for dirname in ("sessions", "consensus", "notes", "templates", "artifacts", "rooms"):
+    for dirname in ("sessions", "consensus", "notes", "templates", "artifacts", "rooms", "profiles", "staging"):
         (cowork_dir / dirname).mkdir(exist_ok=True)
 
+    # 1. Initialize JSON config if missing
     config_path = cowork_dir / "config.json"
     if not config_path.exists():
         default_config = {
@@ -454,6 +500,30 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(default_config, f, indent=2)
 
+    # 2. Initialize default Profiles if profiles dir is empty
+    profiles_dir = cowork_dir / "profiles"
+    if not any(profiles_dir.glob("*.md")):
+        # Read from current config to populate defaults
+        config = load_config(root)
+        models = config.get("models", {})
+        
+        for provider, provider_models in models.items():
+            is_master = "true" if config.get("master") == provider else "false"
+            profile_content = f"""---
+name: {provider}
+master: {is_master}
+models:
+{json.dumps(provider_models, indent=2).replace('{', '').replace('}', '').replace('"', '').strip()}
+---
+# {provider.capitalize()} Profile
+
+Default profile for the {provider} provider.
+"""
+            (profiles_dir / f"{provider}.md").write_text(profile_content, encoding="utf-8")
+        
+        # 3. Create Profiles Index
+        _rebuild_profiles_index(root)
+
     agents_path = cowork_dir / "AGENTS.md"
     if not agents_path.exists():
         default_agents = (
@@ -465,58 +535,40 @@ def ensure_cowork_init(root_hint: str | pathlib.Path | None = None) -> pathlib.P
     return root
 
 
-def _frontmatter_scalar(value: object) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    text = str(value)
-    if text == "" or any(ch in text for ch in ":\n[]{}#\"'"):
-        return json.dumps(text)
-    return text
-
-
-def render_frontmatter(data: dict[str, object]) -> str:
+def _render_frontmatter(data: dict[str, object]) -> str:
+    """Render a dictionary as YAML frontmatter."""
     lines = ["---"]
-    for key, value in data.items():
-        if value is None:
-            continue
-        if isinstance(value, list):
-            if not value:
-                lines.append(f"{key}: []")
-                continue
-            lines.append(f"{key}:")
-            for item in value:
-                lines.append(f"  - {_frontmatter_scalar(item)}")
-            continue
-        lines.append(f"{key}: {_frontmatter_scalar(value)}")
+    yaml_text = yaml.dump(data, default_flow_style=False, sort_keys=False)
+    lines.append(yaml_text.strip())
     lines.append("---")
     return "\n".join(lines) + "\n"
 
 
-def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
+def _split_frontmatter(text: str) -> tuple[dict[str, object], str]:
+    """Split a markdown file into YAML frontmatter and body."""
     if not text.startswith("---\n"):
         return {}, text
     marker = "\n---\n"
     end = text.find(marker, 4)
     if end == -1:
+        # Check for three-dash end if it's the very last line
+        if text.endswith("\n---"):
+            end = len(text) - 4
+            frontmatter_text = text[4:end]
+            body = ""
+        else:
+            return {}, text
+    else:
+        frontmatter_text = text[4:end]
+        body = text[end + len(marker):]
+    
+    try:
+        data = yaml.safe_load(frontmatter_text)
+        if not isinstance(data, dict):
+            return {}, text
+        return data, body
+    except Exception:
         return {}, text
-    frontmatter_text = text[4:end]
-    body = text[end + len(marker):]
-    data: dict[str, str] = {}
-    current_key: str | None = None
-    for raw_line in frontmatter_text.splitlines():
-        if raw_line.startswith("  - ") and current_key:
-            existing = data.get(current_key, "")
-            item = raw_line[4:]
-            data[current_key] = f"{existing}\n{item}".strip()
-            continue
-        if ":" not in raw_line:
-            continue
-        key, value = raw_line.split(":", 1)
-        current_key = key.strip()
-        data[current_key] = value.strip().strip('"')
-    return data, body
 
 
 def render_wikilink(target: str, display: str | None = None) -> str:
@@ -538,7 +590,7 @@ def _render_session_note(full_state: dict[str, object], transcript: str, session
         "tags": ["coworker", str(full_state.get("schema", "session"))],
     }
     body = transcript.rstrip() + "\n"
-    return render_frontmatter(frontmatter) + "\n" + body
+    return _render_frontmatter(frontmatter) + "\n" + body
 
 
 def _render_consensus_note(entry: dict[str, object]) -> str:
@@ -560,7 +612,7 @@ def _render_consensus_note(entry: dict[str, object]) -> str:
         f"- Session: {render_wikilink(f'sessions/{session_id}')}\n"
         f"- Confidence: {entry.get('confidence')}\n"
     )
-    return render_frontmatter(frontmatter) + "\n" + body
+    return _render_frontmatter(frontmatter) + "\n" + body
 
 
 def _render_evergreen_note(
@@ -579,7 +631,7 @@ def _render_evergreen_note(
         "tags": tags,
         "related_decisions": [render_wikilink(f"consensus/{decision_id}") for decision_id in related_decisions],
     }
-    return render_frontmatter(frontmatter) + "\n" + f"# {title}\n\n" + body.rstrip() + "\n"
+    return _render_frontmatter(frontmatter) + "\n" + f"# {title}\n\n" + body.rstrip() + "\n"
 
 
 def _load_consensus_entries(root: pathlib.Path) -> list[dict[str, object]]:
@@ -673,6 +725,31 @@ def _rebuild_notes_index(root: pathlib.Path) -> None:
     (notes_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def _rebuild_profiles_index(root: pathlib.Path) -> None:
+    """Generate Index.md for the profiles directory."""
+    profiles_dir = root / ".cowork" / "profiles"
+    if not profiles_dir.exists():
+        return
+        
+    profile_paths = sorted(
+        [path for path in profiles_dir.glob("*.md") if path.name != "Index.md"],
+        key=lambda path: path.name,
+    )
+    
+    lines = ["# Agent Profiles", "", "Active provider and agent definitions.", ""]
+    config = load_config(root)
+    
+    for path in profile_paths:
+        text = path.read_text(encoding="utf-8")
+        frontmatter, _ = _split_frontmatter(text)
+        name = frontmatter.get("name", path.stem)
+        master_marker = " 👑 (Master)" if config.get("master") == name else ""
+        lines.append(f"- {render_wikilink('profiles/' + path.stem)} {name}{master_marker}")
+        
+    (profiles_dir / "Index.md").write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+
 def _rebuild_sessions_index(root: pathlib.Path) -> None:
     sessions_dir = root / ".cowork" / "sessions"
     if not sessions_dir.exists():
@@ -694,6 +771,7 @@ def _rebuild_sessions_index(root: pathlib.Path) -> None:
 
 def _rebuild_vault_index(root: pathlib.Path) -> None:
     _rebuild_sessions_index(root)
+    _rebuild_profiles_index(root)
     sessions_dir = root / ".cowork" / "sessions"
     latest_session = next(iter(sorted(sessions_dir.glob("*.md"), key=lambda path: path.name, reverse=True)), None)
     lines = [
@@ -703,6 +781,7 @@ def _rebuild_vault_index(root: pathlib.Path) -> None:
         f"- {render_wikilink('sessions/Index')}",
         f"- {render_wikilink('consensus/Index')}",
         f"- {render_wikilink('notes/Index')}",
+        f"- {render_wikilink('profiles/Index')}",
         f"- {render_wikilink('VISION.md')}",
         f"- {render_wikilink('AGENTS.md')}",
         f"- {render_wikilink('templates/')}",

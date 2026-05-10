@@ -1,12 +1,12 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🟢 [coworker-vault-watchdog-swarm] — parallel design of watchdog and health dashboard via isolated worktrees
+## 🟢 [coworker-markdown-profiles] — move configuration from JSON into the vault as markdown profiles (A1)
 **Status:** done
-**Where I stopped:** Successfully designed the Vault Integrity Subsystem using the automated parallel worktree swarm. Verified Star topology and collision-free library design.
-**Next action:** Implement the designs into coworker_lib.py in the next cycle.
+**Where I stopped:** Successfully implemented A1: upgraded to YAML parsing, moved configuration into `.cowork/profiles/`, and automated profiles indexing. Verified with TDD.
+**Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
-## 🟢 [coworker-doctor-swarm] — implement coworker-doctor via parallel worktree swarm
+## 🟢 [coworker-vault-watchdog-swarm] — parallel design of watchdog and health dashboard via isolated worktrees
 **Status:** done
 ...

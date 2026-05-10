@@ -1,4 +1,10 @@
-# coworker-config
+---
+name: coworker-config
+description: Configure AI provider models and role mappings for the current project.
+disable-model-invocation: true
+---
+
+# Coworker Config
 
 Configure AI provider models and roles for the project.
 

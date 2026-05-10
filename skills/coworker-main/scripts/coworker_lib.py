@@ -764,17 +764,33 @@ def deserialize_prompt_payload(encoded: str) -> PromptPayload:
 def _kill_child(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is not None:
         return
+    
     try:
-        # Try graceful termination first
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            # Force kill if still alive
-            proc.kill()
-            proc.wait()
+        # 1. Try to kill the entire process group if os.setsid was used
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+        
+        # 2. Wait briefly for graceful exit
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return
+            time.sleep(0.1)
+            
+        # 3. Force kill if still alive
+        os.killpg(pgid, signal.SIGKILL)
+        proc.wait()
     except Exception:
-        pass
+        # Fallback to single process kill if pgid fails
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        except Exception:
+            pass
 
 
 def build_opencode_env(tool_name: str = "opencode") -> EnvBundle:
@@ -2813,6 +2829,7 @@ def run_with_preview(
         stderr=subprocess.PIPE,
         env=env_bundle.env if env_bundle else os.environ.copy(),
         cwd=str(cwd) if cwd else None,
+        preexec_fn=os.setsid if os.name != "nt" else None,
     )
 
     if stdin_text is not None:
@@ -2851,6 +2868,7 @@ def run_with_preview(
         shown_lines = 0
         last_reminder = start
         in_think_block = False
+        
         while selector.get_map():
             remaining = timeout_sec - (time.monotonic() - start)
             if remaining <= 0:
@@ -2867,7 +2885,10 @@ def run_with_preview(
                     print(msg, file=sys.stderr)
                 last_reminder = now
 
-            events = selector.select(timeout=min(5, remaining))
+            # Industrial Polling: Use a small timeout to remain responsive to signals/timeouts
+            # but allow instant data processing when it arrives.
+            events = selector.select(timeout=0.1)
+            
             if not events:
                 if proc.poll() is not None:
                     break

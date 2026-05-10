@@ -16,9 +16,9 @@ Coworker Skill provides the infrastructure for agents to share **Technical Memor
 
 The most frictionless way to get started is to simply tell your agent to initialize the vault for you. Paste this into your chat:
 
-> "Please initialize the Coworker vault in this project. Use the existing `coworker_lib.py` in the `skills/coworker-main/scripts/` directory to run `ensure_cowork_init()`."
+> **"Please initialize the Coworker vault in this project. Use the existing `coworker_lib.py` in the `skills/coworker-main/scripts/` directory to run the `ensure_cowork_init()` function. Once initialized, start the background worker using `coworker-worker.py start`."**
 
-This will create the `.cowork/` infrastructure and start the background auditor immediately without you having to run any manual scripts.
+This will create the `.cowork/` infrastructure, generate a unique repository identity, and start the background auditor immediately without you having to run any manual scripts.
 
 ---
 

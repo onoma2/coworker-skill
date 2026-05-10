@@ -1,12 +1,15 @@
 {
+  "master": "gemini",
   "models": {
     "gemini": {
-      "1": "gemini-2.5-pro",
-      "2": "gemini-2.5-flash"
+      "1": "gemini-3.1-pro",
+      "2": "gemini-3.1-flash"
+    },
+    "codex": {
+      "1": "gpt-5.4"
     },
     "ollama": {
-      "1": "deepseek-v4-flash:cloud",
-      "2": "minimax-m2.7:cloud"
+      "1": "deepseek-v4-flash:cloud"
     },
     "opencode": {
       "1": "opencode-go/deepseek-v4-flash"
@@ -15,8 +18,9 @@
   "roles": {
     "ask-gemini": 2,
     "task-gemini": 1,
+    "task-codex": 1,
     "ask-ollama": 1,
-    "task-ollama": 2,
+    "task-ollama": 1,
     "ask-opencode": 1,
     "task-opencode": 1
   },

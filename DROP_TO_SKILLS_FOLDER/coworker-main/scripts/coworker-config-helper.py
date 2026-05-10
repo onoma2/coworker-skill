@@ -25,8 +25,8 @@ def get_ollama_models():
         res = subprocess.run(["ollama", "list"], capture_output=True, text=True, check=True)
         lines = res.stdout.strip().splitlines()
         if len(lines) <= 1: return []
-        # Skip header: NAME ID SIZE MODIFIED
-        return [line.split()[0] for line in lines[1:]]
+        # Filter for :cloud models (preferred for high-rigor)
+        return [line.split()[0] for line in lines[1:] if ":cloud" in line]
     except Exception:
         return []
 
@@ -35,8 +35,8 @@ def get_opencode_models():
         return []
     try:
         res = subprocess.run(["opencode", "models"], capture_output=True, text=True, check=True)
-        # opencode models output is usually a list of strings
-        return [line.strip() for line in res.stdout.strip().splitlines() if "/" in line]
+        # Filter for opencode-go/ models
+        return [line.strip() for line in res.stdout.strip().splitlines() if line.strip().startswith("opencode-go/")]
     except Exception:
         return []
 

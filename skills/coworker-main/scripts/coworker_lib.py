@@ -275,6 +275,8 @@ class ConsensusMerger:
         self.root = find_project_root(project_root)
         self.ledger_path = self.root / ".cowork" / "consensus.jsonl"
         self.dag = CoworkConsensus(self.root)
+        config = load_config(self.root)
+        self.local_repo_id = str(config.get("repo_id", "local"))
 
     def merge_foreign_ledger(self, foreign_ledger_path: pathlib.Path) -> dict[str, int]:
         """Import entries from a foreign ledger, verifying integrity and causality."""
@@ -283,12 +285,17 @@ class ConsensusMerger:
 
         stats = {"imported": 0, "quarantined": 0, "skipped": 0, "conflicts": 0}
         
-        # 1. Load foreign entries
+        # 1. Load and Pre-filter foreign entries
         foreign_entries = []
         with open(foreign_ledger_path, "r", encoding="utf-8") as f:
             for line in f:
                 try:
-                    foreign_entries.append(json.loads(line))
+                    entry = json.loads(line)
+                    # Sync Storm Prevention: ignore our own entries returning to us
+                    if entry.get("origin_repo") == self.local_repo_id:
+                        stats["skipped"] += 1
+                        continue
+                    foreign_entries.append(entry)
                 except Exception:
                     continue
 
@@ -351,6 +358,30 @@ class ConsensusMerger:
             _rebuild_vault_index(self.root)
             
         return stats
+
+
+def fetch_remote_ledger(remote_url: str, branch: str = "main") -> pathlib.Path:
+    """Fetch the consensus ledger from a remote git repository into a temporary file."""
+    temp_dir = pathlib.Path(tempfile.mkdtemp(prefix="cowork-remote-"))
+    try:
+        # Shallow fetch the remote branch
+        subprocess.run(
+            ["git", "fetch", "--depth=1", remote_url, branch],
+            cwd=temp_dir.parent, # Run outside any repo
+            check=True, capture_output=True
+        )
+        # Extract the consensus.jsonl file from the FETCH_HEAD
+        ledger_content = subprocess.run(
+            ["git", "show", "FETCH_HEAD:.cowork/consensus.jsonl"],
+            cwd=temp_dir.parent, check=True, capture_output=True, text=True
+        ).stdout
+        
+        ledger_path = temp_dir / "consensus.jsonl"
+        ledger_path.write_text(ledger_content, encoding="utf-8")
+        return ledger_path
+    except Exception as e:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise RuntimeError(f"Failed to fetch remote ledger from {remote_url}: {e}")
 
 
 class CoworkWatcher:

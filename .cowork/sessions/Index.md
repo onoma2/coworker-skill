@@ -1,5 +1,6 @@
 # Sessions Index
 
+- [[sessions/2026-05-10-2040-brainstorm-875758]]
 - [[sessions/2026-05-10-1947-brainstorm-f6364e]]
 - [[sessions/2026-05-10-1723-vote-83fdd6]]
 - [[sessions/2026-05-10-1627-brainstorm-2e15f8]]

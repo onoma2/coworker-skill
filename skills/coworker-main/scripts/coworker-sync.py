@@ -19,30 +19,36 @@ if str(lib_dir) not in sys.path:
 from coworker_lib import (
     ConsensusMerger,
     ensure_cowork_init,
+    fetch_remote_ledger,
     find_project_root,
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Synchronize consensus with sibling repositories.")
-    parser.add_argument("--from", dest="source_repo", required=True, help="Path to the sibling repository root")
-    args = parser.parse_args()
+    parser.add_argument("--from", dest="source_repo", required=True, help="Path or Git URL of the sibling repository")
+    args = parser.parse_args(argv)
 
     try:
         local_root = ensure_cowork_init()
-        source_root = pathlib.Path(args.source_repo).resolve()
+        source_input = args.source_repo
         
-        if not source_root.exists():
-            print(f"[ERROR: Source repository not found at {source_root}]", file=sys.stderr)
-            return 1
-            
-        source_ledger = source_root / ".cowork" / "consensus.jsonl"
-        if not source_ledger.exists():
-            print(f"[ERROR: Source does not contain a coworker vault at {source_ledger}]", file=sys.stderr)
-            return 1
+        is_remote = "://" in source_input or ":" in source_input
+        
+        if is_remote:
+            print(f"=== SYNC: {local_root.name} <--- [REMOTE] {source_input} ===", file=sys.stderr)
+            source_ledger = fetch_remote_ledger(source_input)
+        else:
+            source_root = pathlib.Path(source_input).resolve()
+            if not source_root.exists():
+                print(f"[ERROR: Source repository not found at {source_root}]", file=sys.stderr)
+                return 1
+            source_ledger = source_root / ".cowork" / "consensus.jsonl"
+            if not source_ledger.exists():
+                print(f"[ERROR: Source does not contain a coworker vault at {source_ledger}]", file=sys.stderr)
+                return 1
+            print(f"=== SYNC: {local_root.name} <--- [LOCAL] {source_root.name} ===", file=sys.stderr)
 
-        print(f"=== SYNC: {local_root.name} <--- {source_root.name} ===", file=sys.stderr)
-        
         merger = ConsensusMerger(local_root)
         stats = merger.merge_foreign_ledger(source_ledger)
         

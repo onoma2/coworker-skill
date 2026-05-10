@@ -34,6 +34,23 @@ To reduce false positives and ensure high-rigor findings:
 - Findings MUST explain exactly how the target code deviates from the "known good" pattern.
 - If no working example exists, the coworker must reference a specific industry standard or official documentation.
 
+## Structured Severity Taxonomy
+All findings MUST be classified with one of the following severity levels:
+- **Critical**: Exploitable security flaw, guaranteed data loss, or unrecoverable corruption.
+- **High**: Likely failure under load, significant auth bypass, or major performance regression.
+- **Warning**: Deviations from best practice, missing edge-case handling, or maintainability risk.
+- **Suggestion**: Style nit, optional optimization, or minor readability improvement.
+Findings without an explicit severity label are considered malformed and MUST be filtered out during synthesis.
+
+| Severity | Meaning | Example |
+|----------|---------|---------|
+| **Critical** | Exploitable vulnerability, data loss, or guaranteed runtime crash in the default path | SQL injection, unhandled panic in request handler, credential leak |
+| **High** | Bug or weakness likely to cause incorrect behavior under common conditions | Race condition on shared state, incorrect auth check, resource leak |
+| **Warning** | Deviations from best practice, missing edge-case handling, or maintainability risk | Dead code, missing input validation on secondary paths, inconsistent error handling |
+| **Suggestion** | Style nit, optional optimization, or minor readability improvement | Naming inconsistency, missing docstring, unused import |
+
+Findings without a severity tag are considered ungraded and should be treated with low confidence.
+
 ## Adversarial Stance
 Audits MUST be performed with a **skeptical stance**:
 - Assume the change can fail in subtle, high-cost ways.

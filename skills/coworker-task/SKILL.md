@@ -55,18 +55,33 @@ Review the generated output and edit only what needs fixing.
 - Do not continue with local file inspection, local comparison, or implementation while the wrapper is still running.
 - Wait for the wrapper to exit and inspect its output first.
 
-## Verification Gate (The Iron Law)
-**No generation claim is valid without fresh verification evidence.** 
-- If a coworker generates code (tests, boilerplate, etc.), the output MUST include a **Verification Transcript**:
-  1. The command used to verify the code (e.g., `pytest`, `tsc`, `gcc`).
-  2. The exact output showing 0 failures.
-- If the coworker cannot run the code, the primary agent MUST run it locally before presenting the result to the user.
+## RED-GREEN-IMPROVE Verification Gate (The Iron Law)
 
-## Stop-Gate Verification
-Verification MUST specifically challenge the **latest changes**:
+**No generation claim is valid without fresh verification evidence.** All generated code MUST pass through the following cycle:
+
+### RED (Fail)
+The generated code fails verification (test failure, type error, lint violation, or runtime crash). Do NOT present it to the user. Either:
+- **Loop**: Feed the error output back to the coworker for a fix iteration, or
+- **Fall back**: Implement locally.
+
+### GREEN (Pass)
+Verification passes cleanly (0 failures, clean typecheck, clean lint). Proceed to IMPROVE.
+
+### IMPROVE (Refine)
+After GREEN, challenge the generated code with:
 - **Design Challenge**: Do the new design choices introduce second-order failures (e.g., race conditions, stale state, rollback risk)?
-- **Grounding Rule**: Every claim in the verification must be grounded in the actual output or tool results. Do not assume older code remains unchanged; verify the current state.
-- **Empty-State Check**: Challenging how the new logic handles empty inputs, nulls, or degraded dependency behavior.
+- **Grounding Rule**: Every claim must be grounded in the actual output or tool results. Do not assume older code remains unchanged; verify the current state.
+- **Empty-State Check**: How does the new logic handle empty inputs, nulls, or degraded dependency behavior?
+- **Boundary Check**: What happens at the edges of the input domain?
+
+If IMPROVE surfaces issues, treat as RED and re-enter the cycle. Only present code to the user after it exits GREEN → IMPROVE cleanly.
+
+### Verification Transcript
+The output MUST include:
+1. The command used to verify the code (e.g., `pytest`, `tsc`, `gcc`).
+2. The exact output showing 0 failures.
+3. Which gate the code passed through (RED → GREEN → IMPROVE).
+4. If the coworker cannot run the code, the primary agent MUST run it locally before presenting the result to the user.
 
 ## Context Selection Rule
 - If the user asks for coworker generation but does not provide an explicit reference file, resolve a small bounded context locally before invoking the wrapper.
@@ -108,9 +123,7 @@ python3 ../coworker-main/scripts/task-gemini.py --spec "<what to write>" --targe
 ```
 
 8. Wait for the helper to complete before doing local analysis or implementation.
-9. **Verify (The Gate)**: If code was generated, run it locally or inspect the coworker's verification transcript.
-   - **RED**: If it fails, treat as a task failure.
-   - **GREEN**: If it passes, proceed to synthesis.
+9. **Verify (The Gate)**: If code was generated, it MUST pass the **RED-GREEN-IMPROVE Verification Gate**.
 10. Read the coworker output, reason locally, and verify any doubtful or high-risk claims against the live file before editing.
 
 ## Workflow Pattern

@@ -17,5 +17,8 @@ This directory contains the shared library (`coworker_lib.py`) and the executabl
 - `coworker-search.py`: Search the .cowork vault using SQLite FTS5.
 - `brainstorm-coworkers.py`: Orchestrator for parallel multi-provider brainstorming.
 
+## Script-First Rule
+When a deterministic operation can be performed by a bundled script (e.g., `coworker-decide.py`, `coworker-search.py`, `brainstorm-coworkers.py`), **run the script directly** rather than reconstructing the output via LLM reasoning. Scripts are faster, cheaper, and less error-prone for deterministic work. The SKILL.md defines *what* to do; the script does *how* deterministically.
+
 ## Installation
 To use these tools globally, copy this `coworker-main` folder and any specific `coworker-<task>` folders into your global skills directory (e.g., `~/.gemini/skills/`). The skills are designed to find each other as siblings.

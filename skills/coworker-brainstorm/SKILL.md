@@ -36,6 +36,21 @@ Run both coworker analysis paths independently to generate competing technical d
 - Do not start local implementation or local deep inspection while either coworker run is still active.
 - Only synthesize after both runs have reached a terminal state.
 
+## Provider Selection Guidance
+- **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
+- **Prefer `goose`, `gemini`, or `ollama`**: For medium/harder bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
+- **Do not mix providers with incompatible output formats** in the same synthesis unless you have a normalization step.
+- If one provider is known to hallucinate on the target file type (e.g., large binary configs), bias toward the other.
+
+| Task Type | Recommended Providers | Rationale |
+|-----------|---------------------|-----------|
+| Architecture / data-flow design | `opencode` + `gemini` | Complementary reasoning styles: opencode is thorough with file attachments, gemini provides tighter one-shot synthesis |
+| Security audit | `opencode` + `goose` | opencode excels at pattern scanning across files; goose provides adversarial second opinion |
+| Performance analysis | `opencode` + `ollama` | opencode for structural analysis, ollama for algorithmic / complexity assessment |
+| API / interface design | `opencode` + `gemini` | opencode tests attachments; gemini produces clean interface specs |
+| Quick exploration | `opencode` alone | Fastest path, single output to synthesize |
+| Maximum rigor | All available | Full 4-way comparison; use `--max-parallel 2` to avoid rate limits |
+
 ## File Selection Rule
 - Resolve a small bounded file set (1-5 files) locally before invoking the dual-coworker script.
 - Focus on entry points, core logic, and interface definitions.

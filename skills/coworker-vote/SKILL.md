@@ -1,6 +1,6 @@
 ---
 name: coworker-vote
-description: Gather explicit APPROVE or REJECT ballots from multiple coworker providers for one bounded proposal, then tally the consensus and optionally persist the decision.
+description: Gather explicit APPROVE or REJECT ballots from multiple coworker providers for one bounded proposal, change, or decision. The result is a local consensus tally with per-provider rationale and confidence, plus persistence to `.cowork/consensus.jsonl`.
 disable-model-invocation: true
 ---
 
@@ -36,6 +36,12 @@ Use multiple coworker providers to cast explicit votes on one bounded proposal, 
 - Treat provider infrastructure failures separately from substantive reject votes.
 - If only one provider returns a usable ballot, report that plainly instead of pretending there was broad consensus.
 - If the vote orchestration itself crashes or times out, do not present the result as a clean consensus.
+
+## Append-Only Ledger Contract
+- The consensus ledger (`.cowork/consensus.jsonl`) is **append-only**.
+- Once a decision is recorded, it MUST NOT be edited or deleted.
+- If a decision is overturned, append a new record referencing the original `decision-id` with the updated verdict; never mutate historical lines.
+- The script enforces this by opening the file in append mode (`a+`) and never seeking backward to overwrite.
 
 ## Blocking Rule
 - When this skill is invoked, wait for the vote run to finish before continuing with local reasoning or implementation.

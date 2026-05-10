@@ -1,0 +1,2 @@
+{"timestamp": "2026-05-10T05:45:12.524610", "provider": "goose", "patch_path": ".cowork/staging/coworker-doctor/patches/goose.patch", "transcript_path": ".cowork/staging/coworker-doctor/transcripts/goose.md", "files_touched": ["skills/coworker-main/scripts/ledger_checker.py"]}
+{"timestamp": "2026-05-10T05:45:32.262924", "provider": "gemini", "patch_path": ".cowork/staging/coworker-doctor/patches/gemini.patch", "transcript_path": ".cowork/staging/coworker-doctor/transcripts/gemini.md", "files_touched": ["skills/coworker-main/scripts/index_checker.py"]}

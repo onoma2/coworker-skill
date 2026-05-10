@@ -1586,7 +1586,7 @@ class WorktreeManager:
             # Maybe name IS the path
             wt_path = name
 
-        subprocess.run(["git", "worktree", "remove", str(wt_path)], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "worktree", "remove", "--force", str(wt_path)], cwd=self.root, check=True, capture_output=True)
         # Cleanup directory if it still exists (git remove should handle this but just in case)
         if isinstance(wt_path, (str, pathlib.Path)):
             wt_path = pathlib.Path(wt_path)
@@ -1719,10 +1719,10 @@ class ConvergenceEngine:
                 # We use a limited shell execution for verification re-runs
                 # Note: This is performed by the primary agent (master) during integration
                 try:
-                    # Split command for subprocess if not shell=True, 
-                    # but many verification commands need shell context
                     rc, out, err, _, _ = run_with_preview(
-                        cmd.split(), # Simple split for now
+                        ["bash", "-c", cmd], 
+                        env_bundle=None,
+                        preview_lines=5,
                         cwd=self.root,
                         timeout_sec=60
                     )

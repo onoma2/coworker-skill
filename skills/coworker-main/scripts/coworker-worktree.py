@@ -5,6 +5,7 @@ import argparse
 import os
 import pathlib
 import sys
+import subprocess
 import json
 
 # Bootstrap library path
@@ -24,9 +25,8 @@ def main():
     parser = argparse.ArgumentParser(description="Coworker Worktree & Staging Manager")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # new
-    new_parser = subparsers.add_subparsers(dest="subcommand", required=True)
-    create_parser = new_parser.add_parser("create", help="Create a new worktree")
+    # create
+    create_parser = subparsers.add_parser("create", help="Create a new worktree")
     create_parser.add_argument("name", help="Name of the worktree")
     create_parser.add_argument("--branch", help="Branch name")
 
@@ -52,7 +52,7 @@ def main():
     args = parser.parse_args()
     project_root = infer_project_root([], fallback=os.getcwd())
 
-    if args.command == "new" and args.subcommand == "create":
+    if args.command == "create":
         manager = WorktreeManager(project_root)
         wt_path = manager.create(args.name, args.branch)
         print(f"Created worktree: {wt_path}")
@@ -80,7 +80,10 @@ def main():
             patch = pathlib.Path(args.patch_file).read_text(encoding="utf-8")
         else:
             # Default to current git diff
-            res = subprocess.run(["git", "diff", "HEAD"], capture_output=True, text=True)
+            cmd = ["git", "diff", "HEAD"]
+            if args.files:
+                cmd.extend(["--", *args.files])
+            res = subprocess.run(cmd, capture_output=True, text=True)
             patch = res.stdout
 
         transcript = pathlib.Path(args.transcript_file).read_text(encoding="utf-8")

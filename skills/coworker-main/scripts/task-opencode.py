@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import shutil
 
 # Bootstrap library path
 lib_dir = pathlib.Path(__file__).resolve().parent
@@ -18,6 +19,7 @@ from coworker_lib import (
     WAIT_BANNER,
     CoworkSearch,
     PromptPayload,
+    XMLSchemaValidator,
     build_opencode_env,
     ensure_binary,
     extract_sentinel_block,
@@ -160,39 +162,12 @@ def main() -> int:
 
     try:
         cmd = [args.opencode_bin, "run", "-m", DEFAULT_OPENCODE_MODEL, "--dir", args.dir]
-        support_lines = []
-        if args.system.strip():
-            support_lines.extend(["System instructions:", args.system.strip(), ""])
-        if get_coworker_guidelines_text().strip():
-            support_lines.extend(["Repository guidelines:", get_coworker_guidelines_text().strip(), ""])
-        if get_consensus_summary_text().strip():
-            support_lines.extend(["Prior decisions:", get_consensus_summary_text().strip(), ""])
-        if get_recent_history_text().strip():
-            support_lines.extend(["Recent history:", get_recent_history_text().strip(), ""])
-        if args.autonomous_context:
-            support_lines.extend([args.autonomous_context.strip(), ""])
         
-        if corpus:
-            support_lines.extend(["Context Files:", corpus, ""])
-            
-        support_lines.extend(
-            [
-                f"Target path: {args.target}",
-                "Generate the file contents for that target path.",
-                "Do not call tools. Do not write files yourself.",
-                "Return exactly one block in this format:",
-                "<<<FILE_CONTENT_BEGIN>>>",
-                "<file contents here>",
-                "<<<FILE_CONTENT_END>>>",
-                "",
-                "Write:",
-                args.spec.strip(),
-            ]
-        )
+        # Use the unified prompt logic for the support file
         support_path = write_support_file(
             env_bundle.base_dir,
             "coworker-opencode-task.md",
-            "\n".join(support_lines).rstrip() + "\n",
+            prompt,
         )
         if args.context:
             cmd.extend(["--file", args.context])
@@ -238,9 +213,15 @@ def main() -> int:
             print(err[err_head_len:].rstrip(), file=sys.stderr)
         return returncode
 
+    # 6. XML Schema Validation
+    validator = XMLSchemaValidator(required_tags=["verification_command"])
+    if not validator.validate(out):
+        print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
+        print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
+        return 1
+
     content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")
     if content is None:
-        # Fallback: try standard markdown fences if sentinel fails
         content = strip_fences(out)
         if not content.strip():
              print(

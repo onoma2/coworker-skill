@@ -162,7 +162,8 @@ def test_installed_brainstorm_discovers_sibling_helpers_and_logs_results(tmp_pat
         check=False,
     )
 
-    session_notes = sorted((project_dir / ".cowork" / "sessions").glob("*.md"))
+    session_notes = sorted([p for p in (project_dir / ".cowork" / "sessions").glob("*.md") if p.name != "Index.md"])
+
     assert session_notes
     session_text = session_notes[-1].read_text(encoding="utf-8")
 
@@ -225,7 +226,7 @@ def test_installed_generate_opencode_writes_target_from_unrelated_cwd(tmp_path):
     fake_opencode.parent.mkdir(parents=True, exist_ok=True)
     fake_opencode.write_text(
         "#!/bin/sh\n"
-        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello from installed generate\\n<<<FILE_CONTENT_END>>>\\n\"\n",
+        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello from installed generate\\n<<<FILE_CONTENT_END>>>\\n<verification_command>ls</verification_command>\\n\"\n",
         encoding="utf-8",
     )
     fake_opencode.chmod(0o755)
@@ -315,7 +316,7 @@ def test_installed_task_gemini_writes_target_from_unrelated_cwd(tmp_path):
     fake_gemini.parent.mkdir(parents=True, exist_ok=True)
     fake_gemini.write_text(
         "#!/bin/sh\n"
-        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello from installed gemini generate\\n<<<FILE_CONTENT_END>>>\\n\"\n",
+        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello from installed gemini generate\\n<<<FILE_CONTENT_END>>>\\n<verification_command>ls</verification_command>\\n\"\n",
         encoding="utf-8",
     )
     fake_gemini.chmod(0o755)
@@ -398,7 +399,8 @@ def test_installed_coworker_brainstorm_skill_entry_path_works_from_skill_dir(tmp
         check=False,
     )
 
-    session_notes = sorted((project_dir / ".cowork" / "sessions").glob("*.md"))
+    session_notes = sorted([p for p in (project_dir / ".cowork" / "sessions").glob("*.md") if p.name != "Index.md"])
+
     assert session_notes
     session_text = session_notes[-1].read_text(encoding="utf-8")
 

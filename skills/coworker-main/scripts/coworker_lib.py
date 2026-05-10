@@ -521,6 +521,67 @@ class CoworkGapRegistry:
         return entries
 
 
+_TAG_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._:-]*$")
+
+
+@dataclass(frozen=True)
+class XMLSchemaValidationResult:
+    ok: bool
+    missing_tags: tuple[str, ...]
+    parse_error: str | None = None
+
+
+class XMLSchemaValidator:
+    def __init__(self, required_tags: Sequence[str]) -> None:
+        normalized: list[str] = []
+        for tag in required_tags:
+            name = tag.strip()
+            if not name:
+                continue
+            if not _TAG_NAME_RE.match(name):
+                continue
+            normalized.append(name)
+        self.required_tags = tuple(normalized)
+
+    def validate(self, text: str) -> bool:
+        """Check if all required tags are present in the text."""
+        result = self.get_validation_result(text)
+        return result.ok
+
+    def get_validation_result(self, text: str) -> XMLSchemaValidationResult:
+        if not text or not text.strip():
+            return XMLSchemaValidationResult(
+                ok=False,
+                missing_tags=self.required_tags,
+                parse_error="empty response",
+            )
+
+        # Try robust regex extraction first as LLMs often produce malformed XML
+        present = self._extract_present_tags_regex(text)
+        missing = tuple(tag for tag in self.required_tags if tag not in present)
+        
+        return XMLSchemaValidationResult(
+            ok=not missing,
+            missing_tags=missing
+        )
+
+    def get_errors(self) -> list[str]:
+        # Helper for tests
+        return [f"missing-tag: {tag}" for tag in self.required_tags]
+
+    def _extract_present_tags_regex(self, text: str) -> set[str]:
+        present: set[str] = set()
+        for tag in self.required_tags:
+            # Match both <tag>...</tag> and <tag/>
+            pattern = re.compile(
+                rf"<\s*{re.escape(tag)}(?:\s+[^<>]*?)?>.*?<\s*/\s*{re.escape(tag)}\s*>|<\s*{re.escape(tag)}(?:\s+[^<>]*?)?/\s*>",
+                re.DOTALL | re.IGNORECASE,
+            )
+            if pattern.search(text):
+                present.add(tag)
+        return present
+
+
 class CoworkConsensus:
     """Formal DAG model for consensus decisions with supersession chains."""
 
@@ -1588,6 +1649,10 @@ def render_generation_prompt(payload: PromptPayload) -> str:
             "<<<FILE_CONTENT_BEGIN>>>",
             "<file contents here>",
             "<<<FILE_CONTENT_END>>>",
+            "",
+            "MANDATORY XML SCHEMA:",
+            "You MUST include the following XML tag in your output (outside the main content if necessary):",
+            "- <verification_command>...</verification_command> (The shell command to verify your changes)",
             "",
         ]
     )

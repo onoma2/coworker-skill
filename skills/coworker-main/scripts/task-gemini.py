@@ -18,6 +18,7 @@ from coworker_lib import (
     WAIT_BANNER,
     CoworkSearch,
     PromptPayload,
+    XMLSchemaValidator,
     build_gemini_env,
     ensure_binary,
     extract_sentinel_block,
@@ -26,7 +27,7 @@ from coworker_lib import (
     get_model_for_role,
     get_recent_history_text,
     looks_like_env_failure,
-    looks_like_env_failure,
+    looks_like_gemini_failure,
     read_corpus,
     render_generation_prompt,
     resolve_text_input,
@@ -200,6 +201,13 @@ def main() -> int:
             print(out[out_head_len:].rstrip())
         if err[err_head_len:]:
             print(err[err_head_len:].rstrip(), file=sys.stderr)
+        return 1
+
+    # 6. XML Schema Validation
+    validator = XMLSchemaValidator(required_tags=["verification_command"])
+    if not validator.validate(out):
+        print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
+        print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
         return 1
 
     content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")

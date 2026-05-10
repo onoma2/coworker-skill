@@ -17,6 +17,7 @@ from coworker_lib import (
     WAIT_BANNER,
     CoworkSearch,
     PromptPayload,
+    XMLSchemaValidator,
     build_goose_env,
     ensure_binary,
     extract_sentinel_block,
@@ -188,6 +189,13 @@ def main() -> int:
                 )
             print(err[err_head_len:].rstrip(), file=sys.stderr)
         return returncode
+
+    # 6. XML Schema Validation
+    validator = XMLSchemaValidator(required_tags=["verification_command"])
+    if not validator.validate(out):
+        print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
+        print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
+        return 1
 
     content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")
     if content is None:

@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import shutil
 
 # Bootstrap library path
 lib_dir = pathlib.Path(__file__).resolve().parent
@@ -18,6 +19,7 @@ from coworker_lib import (
     WAIT_BANNER,
     CoworkSearch,
     PromptPayload,
+    XMLSchemaValidator,
     build_ollama_env,
     ensure_binary,
     extract_sentinel_block,
@@ -26,7 +28,7 @@ from coworker_lib import (
     get_model_for_role,
     get_recent_history_text,
     looks_like_env_failure,
-    looks_like_env_failure,
+    looks_like_ollama_failure,
     read_corpus,
     render_generation_prompt,
     resolve_text_input,
@@ -35,7 +37,7 @@ from coworker_lib import (
     StaleFileError,
     strip_fences,
     validate_existing_paths,
-    )
+)
 
 
 DEFAULT_SYSTEM = (
@@ -122,70 +124,59 @@ def main() -> int:
         try:
             search = CoworkSearch()
             args.autonomous_context = search.get_relevant_context(args.spec)
-        # Unify context/paths
-        paths = args.paths or []
-        if args.context and args.context not in paths:
-            paths.insert(0, args.context)
+        except Exception:
+            pass
 
-        corpus = ""
-        if paths:
-            try:
-                paths = validate_existing_paths(paths)
-                corpus = read_corpus(paths)
-            except Exception as exc:
-                print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
-                return 1
+    # Unify context/paths
+    paths = args.paths or []
+    if args.context and args.context not in paths:
+        paths.insert(0, args.context)
 
-        prompt = render_generation_prompt(
-            PromptPayload(
-                mode="generation",
-                primary_text=args.spec,
-                system=args.system,
-                corpus=corpus,
-                target=args.target,
-                guidelines=get_coworker_guidelines_text(),
-                consensus=get_consensus_summary_text(),
-                history=get_recent_history_text(),
-                autonomous_context=args.autonomous_context or "",
-            )
-        )
+    corpus = ""
+    if paths:
+        try:
+            paths = validate_existing_paths(paths)
+            corpus = read_corpus(paths)
+        except Exception as exc:
+            print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+            return 1
 
-            use_attached_files=False,
+    prompt = render_generation_prompt(
+        PromptPayload(
+            mode="generation",
+            primary_text=args.spec,
+            system=args.system,
+            corpus=corpus,
+            target=args.target,
+            guidelines=get_coworker_guidelines_text(),
+            consensus=get_consensus_summary_text(),
+            history=get_recent_history_text(),
+            autonomous_context=args.autonomous_context or "",
         )
     )
 
     env_bundle = build_ollama_env("ollama")
 
-    cmd = [
-        args.ollama_bin,
-        "run",
-        args.model,
-        "--nowordwrap",
-    ]
-
-    print(WAIT_BANNER, file=sys.stderr)
-    proc = subprocess.Popen(
-        cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env_bundle.env,
-    )
-
     try:
-        out, err = proc.communicate(input=prompt, timeout=args.timeout_sec)
-        returncode = proc.returncode
+        returncode, out, err, out_head_len, err_head_len = run_with_preview(
+            [
+                args.ollama_bin,
+                "run",
+                args.model,
+                "--nowordwrap",
+            ],
+            env_bundle=env_bundle,
+            timeout_sec=args.timeout_sec,
+            preview_lines=args.preview_lines,
+            wait_banner=WAIT_BANNER,
+            stdin_text=prompt
+        )
     except subprocess.TimeoutExpired:
-        proc.kill()
         print(
             f"[TIMEOUT ERROR: ollama did not return within {args.timeout_sec} seconds.]",
             file=sys.stderr,
         )
         return 124
-    except FileNotFoundError:
-        print("[ERROR: ollama executable not found]", file=sys.stderr)
-        return 127
     except Exception as exc:
         print(f"[ERROR: failed to execute ollama: {exc}]", file=sys.stderr)
         return 1
@@ -204,9 +195,15 @@ def main() -> int:
             print(err.rstrip(), file=sys.stderr)
         return 1
 
+    # 6. XML Schema Validation
+    validator = XMLSchemaValidator(required_tags=["verification_command"])
+    if not validator.validate(out):
+        print("\x1b[31m[COMPLIANCE ERROR: Missing mandatory XML tags (like <verification_command>)]\x1b[0m", file=sys.stderr)
+        print("The model failed to follow the required schema. Re-run or refine the prompt.", file=sys.stderr)
+        return 1
+
     content = extract_sentinel_block(out, "<<<FILE_CONTENT_BEGIN>>>", "<<<FILE_CONTENT_END>>>")
     if content is None:
-        # Fallback for weaker models: try standard markdown fences if sentinel fails
         content = strip_fences(out)
         if not content.strip():
              print(

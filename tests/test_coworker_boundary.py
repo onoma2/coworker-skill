@@ -590,9 +590,10 @@ def test_task_opencode_attached_mode_uses_short_prompt_and_metadata_files(tmp_pa
     fake_opencode.write_text(
         "#!/bin/sh\n"
         f"for arg in \"$@\"; do printf \"%s\\n\" \"$arg\" >> \"{argv_log}\"; done\n"
-        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello\\n<<<FILE_CONTENT_END>>>\\n\"\n",
+        "printf \"<<<FILE_CONTENT_BEGIN>>>\\nhello\\n<<<FILE_CONTENT_END>>>\\n<verification_command>ls</verification_command>\\n\"\n",
         encoding="utf-8",
     )
+
     fake_opencode.chmod(0o755)
 
     context = tmp_path / "context.txt"

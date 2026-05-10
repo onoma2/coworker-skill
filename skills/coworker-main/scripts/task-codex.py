@@ -32,7 +32,6 @@ from coworker_lib import (
     get_recent_history_text,
     looks_like_codex_failure,
     looks_like_env_failure,
-    read_corpus,
     render_generation_prompt,
     resolve_text_input,
     run_with_preview,
@@ -139,13 +138,11 @@ def main() -> int:
         if args.context and args.context not in paths:
             paths.insert(0, args.context)
 
-        corpus = ""
         if paths:
             try:
                 paths = validate_existing_paths(paths)
-                corpus = read_corpus(paths)
             except Exception as exc:
-                print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+                print(f"[ERROR: failed to validate context paths: {exc}]", file=sys.stderr)
                 return 1
 
         # 1. Resolve Model
@@ -157,7 +154,8 @@ def main() -> int:
                 mode="generation",
                 primary_text=args.spec,
                 system=args.system,
-                corpus=corpus,
+                corpus="",
+                context_paths=tuple(paths),
                 target=args.target,
                 guidelines=get_coworker_guidelines_text(),
                 consensus=get_consensus_summary_text(),

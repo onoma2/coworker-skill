@@ -126,12 +126,13 @@ def main() -> int:
             mode="analysis",
             primary_text=args.question,
             system=args.system,
-            corpus=read_corpus(args.paths),
+            corpus="",
+            context_paths=tuple(args.paths),
             guidelines=get_coworker_guidelines_text(),
             consensus=get_consensus_summary_text(),
             history=get_recent_history_text(),
             autonomous_context=args.autonomous_context or "",
-            use_attached_files=False,
+            use_attached_files=True,
         )
     )
 

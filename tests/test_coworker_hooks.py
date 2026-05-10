@@ -34,6 +34,9 @@ def test_hook_installation(repo_with_cowork):
     content = hook_path.read_text()
     assert "coworker-worker.py" in content
     assert "validate --staged" in content
+    assert ".venv/bin/python" in content
+    assert "pyenv which python3" in content
+    assert 'python_cmd="$(command -v python3)"' in content
 
 def test_validator_detects_consensus_mismatch(repo_with_cowork, monkeypatch):
     root = repo_with_cowork

@@ -1,5 +1,5 @@
 # Task Board
-_Updated: 2026-05-10_
+_Updated: 2026-05-11_
 
 ## 🔴 [coworker-leaderboard] — implement fact-based model selection via public/local benchmarks (Move 9)
 **Status:** active
@@ -24,3 +24,10 @@ _Updated: 2026-05-10_
 ## 🟢 [coworker-easy-mode] — design and implement 'Ultra-Easy' mode for zero-config coworker calls
 **Status:** done
 ...
+
+## 🟡 [coworker-model-tier-selection] — auto-select model tier based on task complexity
+**Status:** paused
+**Where I stopped:** Brainstorm synthesized; design doc saved. Awaiting user direction on which Phase to implement and ambiguity resolution.
+**Next action:** Resolve open questions (classifier type, config layer, Phase scope) then implement `classify_complexity()` and tiered role expansion in wrappers.
+**Branch:** main
+

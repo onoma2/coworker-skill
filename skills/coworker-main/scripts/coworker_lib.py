@@ -373,6 +373,7 @@ class PromptPayload:
     vision: str = ""
     autonomous_context: str = ""
     use_attached_files: bool = False
+    context_paths: tuple[str, ...] = ()
 
 
 class CoworkBackgroundPool:
@@ -1160,6 +1161,9 @@ def serialize_prompt_payload(payload: PromptPayload) -> str:
 def deserialize_prompt_payload(encoded: str) -> PromptPayload:
     raw = base64.urlsafe_b64decode(encoded.encode("ascii"))
     data = json.loads(raw.decode("utf-8"))
+    # JSON round-trips tuples as lists; restore expected types
+    if "context_paths" in data:
+        data["context_paths"] = tuple(data["context_paths"])
     return PromptPayload(**data)
 
 
@@ -2218,11 +2222,13 @@ def render_analysis_prompt(payload: PromptPayload) -> str:
         parts.append(payload.system.strip())
 
     if payload.use_attached_files:
-        parts.append("Use only the attached files.")
+        if payload.context_paths:
+            parts.append("The following files are available in the workspace. Read only these files when answering:")
+            parts.extend(f"- {p}" for p in payload.context_paths)
+        else:
+            parts.append("Use only the attached files.")
     else:
         # Add Corpus (Smart Truncated)
-        # Note: we use the raw corpus string for now, but in future moves 
-        # we can pass corpus_paths directly to TokenBudgetManager
         parts.append("Use only the corpus below.")
         parts.append(f"<corpus>\n{payload.corpus.rstrip()}\n</corpus>")
 
@@ -2284,6 +2290,9 @@ def render_generation_prompt(payload: PromptPayload) -> str:
             "",
         ]
     )
+    if payload.context_paths:
+        parts.append("Reference files (read these for style and import patterns):")
+        parts.extend(f"- {p}" for p in payload.context_paths)
     if payload.context:
         parts.append(f"Reference context:\n{payload.context.rstrip()}")
     
@@ -3904,13 +3913,28 @@ if [ -z "${{repo_root}}" ]; then
   exit 1
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "pre-commit: python3 is required for coworker validation" >&2
+# Prefer a repo-local venv, then pyenv's selected interpreter, then PATH python3.
+python_cmd=""
+if [ -x "${{repo_root}}/.venv/bin/python" ]; then
+  python_cmd="${{repo_root}}/.venv/bin/python"
+elif command -v pyenv >/dev/null 2>&1; then
+  pyenv_python="$(pyenv which python3 2>/dev/null || true)"
+  if [ -n "${{pyenv_python}}" ] && [ -x "${{pyenv_python}}" ]; then
+    python_cmd="${{pyenv_python}}"
+  fi
+fi
+
+if [ -z "${{python_cmd}}" ] && command -v python3 >/dev/null 2>&1; then
+  python_cmd="$(command -v python3)"
+fi
+
+if [ -z "${{python_cmd}}" ]; then
+  echo "pre-commit: no usable Python interpreter found for coworker validation" >&2
   exit 1
 fi
 
 # Delegate to the coworker-worker CLI
-python3 "${{repo_root}}/skills/coworker-main/scripts/coworker-worker.py" validate --staged
+"${{python_cmd}}" "${{repo_root}}/skills/coworker-main/scripts/coworker-worker.py" validate --staged
 """
     hook_path.write_text(hook_body, encoding="utf-8")
     mode = hook_path.stat().st_mode

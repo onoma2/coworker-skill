@@ -146,7 +146,7 @@ def main() -> int:
             return 1
 
     # 1. Resolve Model
-    model = args.model or get_model_for_role("task-codex", "codex", "codex-cli")
+    model = args.model or get_model_for_role("task-codex", "codex", "")
 
     # 2. Render Prompt
     prompt = render_generation_prompt(

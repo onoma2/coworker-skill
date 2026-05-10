@@ -37,9 +37,14 @@ def main() -> int:
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=["opencode", "goose", "ollama", "gemini"],
+        choices=["opencode", "goose", "ollama", "gemini", "codex"],
         default=["gemini", "ollama"],
         help="Which coworker providers to invite to the meeting",
+    )
+    parser.add_argument(
+        "--moderator",
+        choices=["opencode", "goose", "ollama", "gemini", "codex"],
+        help="The provider to summarize the meeting (defaults to first participant)",
     )
     parser.add_argument("--timeout-sec", type=int, default=180)
     args = parser.parse_args()
@@ -58,8 +63,11 @@ def main() -> int:
         "opencode": "ask-opencode.py",
         "goose": "ask-goose.py",
         "ollama": "ask-ollama.py",
-        "gemini": "ask-gemini.py"
+        "gemini": "ask-gemini.py",
+        "codex": "ask-codex.py"
     }
+
+    moderator = args.moderator or args.providers[0]
 
     print_lock = threading.Lock()
     turns_data = []
@@ -136,7 +144,6 @@ def main() -> int:
 
         # Phase 3: Final Synthesis
         print("\n--- PHASE 3: FINAL SYNTHESIS ---", file=sys.stderr)
-        moderator = args.providers[0]
         instr = f"Meeting Topic: {args.topic}\n\nSummarize the entire meeting. Identify key areas of consensus and any remaining points of dissent. Provide a final technical recommendation."
         name, rc, out, err, fk = _run_turn(moderator, instr, global_seq)
         turns_data.append(format_result_section(f"{moderator} (Moderator)", rc, out, err))

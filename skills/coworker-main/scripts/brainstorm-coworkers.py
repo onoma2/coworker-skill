@@ -66,7 +66,7 @@ def main() -> int:
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=["opencode", "goose", "ollama", "gemini"],
+        choices=["opencode", "goose", "ollama", "gemini", "codex"],
         default=["opencode", "goose", "ollama", "gemini"],
         help="Which coworker providers to run",
     )

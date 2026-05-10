@@ -1442,12 +1442,14 @@ def looks_like_gemini_failure(stdout: str, stderr: str) -> bool:
 
 def looks_like_codex_failure(stdout: str, stderr: str) -> bool:
     hay = f"{stdout}\n{stderr}".lower()
+    # Header contains 'not found'? No, but let's be safe.
+    # The header usually starts with 'OpenAI Codex' or '--------'
+    if "error:" in hay:
+        return True
     needles = (
-        "error: quota exceeded",
-        "error: model",
-        "not found",
-        "not configured",
+        "quota exceeded",
         "unauthorized",
+        "not configured",
     )
     return any(needle in hay for needle in needles)
 
@@ -2369,11 +2371,12 @@ def run_with_preview(
         shown_lines = 0
         last_reminder = start
         in_think_block = False
-        while selector.get_map() and shown_lines < preview_lines:
+        while selector.get_map():
             remaining = timeout_sec - (time.monotonic() - start)
             if remaining <= 0:
                 _kill_child(proc)
                 raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            
             now = time.monotonic()
             if now - last_reminder >= WAIT_REMINDER_SEC:
                 msg = "[wrapper] still waiting..."
@@ -2383,9 +2386,13 @@ def run_with_preview(
                 else:
                     print(msg, file=sys.stderr)
                 last_reminder = now
+
             events = selector.select(timeout=min(5, remaining))
             if not events:
-                break
+                if proc.poll() is not None:
+                    break
+                continue
+
             for key, _ in events:
                 line = key.fileobj.readline()
                 if line == "":
@@ -2400,63 +2407,43 @@ def run_with_preview(
                     
                 if key.data == "stdout":
                     out_head.append(line)
-                    stripped_line = line.strip()
-                    if stripped_line and not in_think_block and not stripped_line.startswith("import "):
-                        label = stdout_preview_label or ""
-                        visible = visible_text(line)
-                        if visible:
-                            if print_lock:
-                                with print_lock:
-                                    print(f"{label}{visible}", file=sys.stderr)
-                            else:
-                                if stdout_preview_label is None:
-                                    print(line, end="")
+                    if shown_lines < preview_lines:
+                        stripped_line = line.strip()
+                        if stripped_line and not in_think_block and not stripped_line.startswith("import "):
+                            label = stdout_preview_label or ""
+                            visible = visible_text(line)
+                            if visible:
+                                if print_lock:
+                                    with print_lock:
+                                        print(f"{label}{visible}", file=sys.stderr)
                                 else:
-                                    print(f"{label}{visible}", file=sys.stderr)
-                            shown_lines += 1
+                                    if stdout_preview_label is None:
+                                        print(line, end="")
+                                    else:
+                                        print(f"{label}{visible}", file=sys.stderr)
+                                shown_lines += 1
                 else:
                     err_head.append(line)
-                    stripped_line = line.strip()
-                    if stripped_line:
-                        label = stderr_preview_label or ""
-                        visible = visible_text(line)
-                        if visible:
-                            if print_lock:
-                                with print_lock:
-                                    print(f"{label}{visible}", file=sys.stderr)
-                            else:
-                                if stderr_preview_label is None:
-                                    print(line, end="", file=sys.stderr)
+                    if shown_lines < preview_lines:
+                        stripped_line = line.strip()
+                        if stripped_line:
+                            label = stderr_preview_label or ""
+                            visible = visible_text(line)
+                            if visible:
+                                if print_lock:
+                                    with print_lock:
+                                        print(f"{label}{visible}", file=sys.stderr)
                                 else:
-                                    print(f"{label}{visible}", file=sys.stderr)
-                            shown_lines += 1
+                                    if stderr_preview_label is None:
+                                        print(line, end="", file=sys.stderr)
+                                    else:
+                                        print(f"{label}{visible}", file=sys.stderr)
+                                shown_lines += 1
 
-        while proc.poll() is None:
-            wait_chunk = min(
-                WAIT_REMINDER_SEC,
-                timeout_sec - (time.monotonic() - start),
-            )
-            if wait_chunk <= 0:
-                _kill_child(proc)
-                raise subprocess.TimeoutExpired(cmd, timeout_sec)
-            
-            try:
-                proc.wait(timeout=wait_chunk)
-            except subprocess.TimeoutExpired:
-                msg = "[wrapper] still waiting..."
-                if print_lock:
-                    with print_lock:
-                        print(msg, file=sys.stderr)
-                else:
-                    print(msg, file=sys.stderr)
-
-        # 5. Gather any remaining output
-        out_rest = proc.stdout.read() if proc.stdout else ""
-        err_rest = proc.stderr.read() if proc.stderr else ""
-
-        out_prefix = "".join(out_head)
-        err_prefix = "".join(err_head)
-        return proc.returncode, out_prefix + out_rest, err_prefix + err_rest, len(out_prefix), len(err_prefix)
+        proc.wait()
+        out_total = "".join(out_head)
+        err_total = "".join(err_head)
+        return proc.returncode, out_total, err_total, len(out_total), len(err_total)
     except KeyboardInterrupt:
         _kill_child(proc)
         raise

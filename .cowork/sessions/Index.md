@@ -1,5 +1,8 @@
 # Sessions Index
 
+- [[sessions/2026-05-10-1348-meeting-f1261b]]
+- [[sessions/2026-05-10-1345-meeting-34c1f6]]
+- [[sessions/2026-05-10-1333-meeting-510d2c]]
 - [[sessions/2026-05-10-1321-iterate-811adb]]
 - [[sessions/2026-05-10-0614-brainstorm-66e459]]
 - [[sessions/2026-05-10-0605-vote-de5ef3]]

@@ -56,7 +56,7 @@ def main() -> int:
     parser.add_argument(
         "--providers",
         nargs="+",
-        choices=["opencode", "goose", "ollama", "gemini"],
+        choices=["opencode", "goose", "ollama", "gemini", "codex"],
         default=["opencode", "goose", "ollama", "gemini"],
         help="Which coworker providers to run",
     )
@@ -97,6 +97,11 @@ def main() -> int:
         cmd = ["python3", str(task_scripts / "ask-gemini.py"), "--paths", *args.paths, "--question", args.proposal, "--system", VOTE_SYSTEM, "--timeout-sec", str(args.timeout_sec)]
         if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
         commands["GEMINI"] = cmd
+
+    if "codex" in args.providers:
+        cmd = ["python3", str(task_scripts / "ask-codex.py"), "--paths", *args.paths, "--question", args.proposal, "--system", VOTE_SYSTEM, "--timeout-sec", str(args.timeout_sec)]
+        if autonomous_context: cmd.extend(["--autonomous-context", autonomous_context])
+        commands["CODEX"] = cmd
 
     print_lock = threading.Lock()
     results = {}

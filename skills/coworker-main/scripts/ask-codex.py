@@ -119,7 +119,7 @@ def main() -> int:
         return 2
 
     # 1. Resolve Model
-    model = args.model or get_model_for_role("ask-codex", "codex", "codex-cli")
+    model = args.model or get_model_for_role("ask-codex", "codex", "")
 
     # 2. Render Prompt
     prompt = render_analysis_prompt(

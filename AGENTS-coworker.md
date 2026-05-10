@@ -12,7 +12,7 @@ Assumptions:
 
 ```md
 ### 1. Global Constraints & Safety (The Iron Laws)
-- **Search First:** ALWAYS search the vault (`coworker-search.py` or `get_consensus_summary`) for relevant past decisions before delegating to a coworker. Ground the coworker's prompt in the retrieved architectural "ground truth."
+- **Search First:** ALWAYS search the vault (`coworker-search.py`) for relevant past decisions before delegating to a coworker. If no local matches are found, use `coworker-sync.py` to pull technical memory from sibling repositories or git remotes. Ground the coworker's prompt in the retrieved architectural "ground truth."
 - **User Independence:** The user NEVER runs scripts directly. All functionality must be exposed through agent tools or automated skills. Do not propose manual script execution as a verification or testing step.
 - **Mandatory Decision Recording:** The primary agent MUST formalize all architectural and high-level technical decisions in the consensus ledger (`coworker-decide.py`). Technical conclusions reached in chat are not "ground truth" until they are committed to the vault.
 - **Recursion Guard:** Do not allow self-recursive agent calls. Every coworker wrapper must increment and check the `COWORKER_LEVEL` environment variable. Abort if depth > 1.
@@ -20,9 +20,10 @@ Assumptions:
 - **Adversarial Stance:** When auditing or designing, always adopt a skeptical stance. Prioritize the **Attack Surface** (auth, data loss, race conditions, partial failure). Assume the change can fail in subtle, user-visible ways.
 - **Escalated Recovery:** If a runner fails due to sandbox, logging, or permission issues, retry with `sudo` or an elevated shell before switching runners or falling back to local reading.
 - **Context Preservation:** Always resolve a small, bounded file set (1-5 files) locally before delegating. Do not pass repo-wide context to coworkers.
+- **Cross-OS Integrity:** All paths recorded in the vault MUST be POSIX-style (forward slashes) to ensure consensus synchronization works across Mac, Linux, and Windows.
 
 ### 2. Runner Selection Protocol
-- **Prefer `codex`**: For harder decisions, architecture audit, and high-rigor debugging where project-aware indexing is critical.
+- **Prefer `codex`**: For harder decisions, architecture audit, and high-rigor debugging where project-aware indexing is critical. (Note: use pure-Python stdin flow for universal portability).
 - **Prefer `opencode`**: For bulk reading, narrative exploration, and easier bounded tasks where explicit file attachment helps.
 - **Prefer `goose`, `gemini`, or `ollama`**: For medium bounded design tasks where a tighter one-shot prompt is preferable. (Note: Ollama in this repo is configured for `:cloud` models).
 - **Secondary `codex` usage**: Low-cost rote generation (tests, documentation).
@@ -33,6 +34,11 @@ Assumptions:
 - **Input:** Task spec + explicit reference file.
 - **Output:** Code artifact (tests, boilerplate, config).
 - **Gate (Stop-Gate Verification):** Mandate a **Verification Transcript** (commands used + success output). Specifically challenge the latest changes for second-order failures (e.g., race conditions, stale state) and empty-state behavior.
+
+#### [Discovery] `coworker` (Ultra-Easy Mode)
+- **Input:** Single-line prompt.
+- **Output:** Immediate analysis or code generation.
+- **Constraint:** Use ONLY for discovery, one-offs, or low-risk analysis. Production-grade codebase modifications MUST use the rigorous `coworker-task` flow with session logging and consensus appends.
 
 #### [Discovery] `coworker-brainstorm` (Design Synthesizer)
 - **Input:** Interrogation question requiring 2-3 technical approaches + **Adversarial Pass**.
@@ -68,6 +74,8 @@ Assumptions:
 
 ## Minimal Trigger Examples
 
+- `Use coworker "summarize this repo" to get a quick overview.`
+- `Use coworker-sync --from git@github.com:org/standards.git to pull the latest team rules.`
 - `Use coworker-task to draft boilerplate tests from this reference file. Mandate a verification transcript.`
 - `Use coworker-vote to decide if we should use camelCase or snake_case for this module. Use Gemini and Ollama.`
 - `Use coworker-iterate to refine the implementation of the parser until it converges.`

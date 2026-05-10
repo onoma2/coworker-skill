@@ -408,9 +408,9 @@ def test_brainstorm_main_logs_partial_failure_state(monkeypatch):
         captured["project_root"] = project_root
         return "session-123"
 
+    monkeypatch.setattr(coworker_lib, "run_with_preview", fake_run_with_preview)
     monkeypatch.setattr(brainstorm_coworkers, "run_with_preview", fake_run_with_preview)
     monkeypatch.setattr(brainstorm_coworkers, "log_session", fake_log_session)
-
     monkeypatch.setattr(
         sys,
         "argv",
@@ -730,8 +730,10 @@ def test_coworker_vote_degrades_timeout_to_partial_tally(monkeypatch, capsys):
         captured["state"] = state
         return "session-vote-123"
 
+    monkeypatch.setattr(coworker_lib, "run_with_preview", fake_run_with_preview)
     monkeypatch.setattr(coworker_vote, "run_with_preview", fake_run_with_preview)
     monkeypatch.setattr(coworker_vote, "log_session", fake_log_session)
+
     monkeypatch.setattr(coworker_vote, "update_consensus", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         sys,
@@ -753,7 +755,12 @@ def test_coworker_vote_degrades_timeout_to_partial_tally(monkeypatch, capsys):
     rc = coworker_vote.main()
     captured_io = capsys.readouterr()
 
+    if captured["state"]["outcome"] != "APPROVED":
+        print(f"DEBUG_TEST: outcome={captured['state']['outcome']} votes={captured['state']['votes']}", file=sys.stderr)
+        print(f"DEBUG_TEST_IO: {captured_io.out}", file=sys.stderr)
+
     assert rc == 0
+
     assert captured["schema"] == "vote"
     assert captured["state"]["outcome"] == "APPROVED"
     assert captured["state"]["votes"] == [

@@ -30,6 +30,7 @@ try:
         build_provider_result,
         find_skill_root,
         format_result_section,
+        infer_project_root,
         log_session,
         parse_structured_tags,
         run_with_preview,

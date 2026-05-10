@@ -12,6 +12,7 @@ import argparse
 import os
 import pathlib
 import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 

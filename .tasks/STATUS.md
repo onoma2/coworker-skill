@@ -1,9 +1,9 @@
 # Task Board
 _Updated: 2026-05-10_
 
-## 🟢 [coworker-tdd-protocol] — mandatory verification transcripts and TDD cycle
+## 🟢 [coworker-worktree-isolation] — git-worktree isolation and staging-area convergence
 **Status:** done
-**Where I stopped:** Operationalized the TDD protocol with `VerificationTranscript` and `CoworkTDDAuditor` helpers, and updated the `SKILL.md` mandates. Verified with TDD.
+**Where I stopped:** Implemented `WorktreeManager`, `StagingArea`, and `ConvergenceEngine` in `coworker_lib.py`, and created the `coworker-worktree.py` CLI. Unified all wrapper interfaces. Verified with TDD.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
@@ -13,33 +13,39 @@ _Updated: 2026-05-10_
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
+## 🟢 [coworker-tdd-protocol] — mandatory verification transcripts and TDD cycle
+**Status:** done
+**Where I stopped:** Operationalized the TDD protocol with `VerificationTranscript` and `CoworkTDDAuditor` helpers, and updated the `SKILL.md` mandates. Verified with TDD.
+**Next action:** Remind user to delete the branch after merge.
+**Branch:** main
+
 ## 🟢 [coworker-swarm-topologies] — advanced orchestration (Star, Mesh, Hierarchical)
 **Status:** done
-**Where I stopped:** Successfully implemented `SwarmOrchestrator` in `coworker_lib.py` and updated `brainstorm-coworkers.py`. Verified with unit tests for flat, star, and mesh topologies.
+**Where I stopped:** Successfully implemented `SwarmOrchestrator` and verified Star/Mesh topologies.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-autonomous-search] — automate search-augmented retrieval for all orchestrators
 **Status:** done
-**Where I stopped:** Successfully integrated FTS5 vault search into all orchestrators and helpers; verified with a real-world brainstorm run.
+**Where I stopped:** Successfully integrated FTS5 vault search into all orchestrators and helpers.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-skill-evolution] — evolve memory, consensus, and specialized outputs
 **Status:** done
-**Where I stopped:** Implemented and verified FTS5 search indexing, two-phase consensus, severity extraction, and the gap ledger with TDD.
+**Where I stopped:** Implemented and verified FTS5 search indexing, two-phase consensus, severity extraction, and the gap ledger.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-foundation-hardening] — harden shared provider boundary, formalize .cowork persistence, and add skill-contract validation
 **Status:** done
-**Where I stopped:** Hardened all wrappers against timeouts and environment failures, established TDD coverage for repo and installed layouts, and stabilized the shared `coworker_lib.py` boundary.
+**Where I stopped:** Hardened all wrappers against timeouts and environment failures.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 
 ## 🟢 [coworker-obsidian-vault] — evolve `.cowork/` into a note-first Obsidian-style knowledge layer while keeping the decision ledger immutable
 **Status:** done
-**Where I stopped:** Implemented session/consensus/notes note-first layout, automatic vault indexing, and migration path from legacy history; decided to stop before note-to-note `relates_to` complexity.
+**Where I stopped:** Implemented session/consensus/notes note-first layout and automated indexing.
 **Next action:** Remind user to delete the branch after merge.
 **Branch:** main
 

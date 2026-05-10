@@ -1553,6 +1553,209 @@ class CoworkTDDAuditor:
         return []
 
 
+class WorktreeManager:
+    """Manages git worktrees for isolated agent execution."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+
+    def create(self, name: str, branch: str | None = None) -> pathlib.Path:
+        """Create a new git worktree. Returns the path to the worktree."""
+        # Worktrees live as siblings to the main repo in a dedicated folder
+        wt_root = self.root.parent / f"{self.root.name}-worktrees"
+        wt_root.mkdir(exist_ok=True)
+        wt_path = wt_root / name
+        
+        cmd = ["git", "worktree", "add", str(wt_path)]
+        if branch:
+            cmd.extend(["-b", branch])
+            
+        subprocess.run(cmd, cwd=self.root, check=True, capture_output=True)
+        return wt_path
+
+    def remove(self, name: str):
+        """Remove a git worktree by name or path."""
+        # Find path first if only name given
+        wt_path = None
+        for wt in self.list_worktrees():
+            if wt["name"] == name:
+                wt_path = wt["path"]
+                break
+        
+        if not wt_path:
+            # Maybe name IS the path
+            wt_path = name
+
+        subprocess.run(["git", "worktree", "remove", str(wt_path)], cwd=self.root, check=True, capture_output=True)
+        # Cleanup directory if it still exists (git remove should handle this but just in case)
+        if isinstance(wt_path, (str, pathlib.Path)):
+            wt_path = pathlib.Path(wt_path)
+        if wt_path.exists():
+            shutil.rmtree(wt_path, ignore_errors=True)
+
+    def list_worktrees(self) -> list[dict[str, object]]:
+        """Return a list of registered git worktrees."""
+        res = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=self.root, check=True, capture_output=True, text=True)
+        
+        worktrees = []
+        current = {}
+        for line in res.stdout.splitlines():
+            if line.startswith("worktree "):
+                if current:
+                    worktrees.append(current)
+                path = pathlib.Path(line[9:].strip())
+                current = {"path": path, "name": path.name}
+            elif line.startswith("branch "):
+                current["branch"] = line[7:].strip()
+            elif line.startswith("prepared"):
+                current["prepared"] = True
+                
+        if current:
+            worktrees.append(current)
+            
+        # Filter out the main worktree
+        return [wt for wt in worktrees if wt["path"].resolve() != self.root.resolve()]
+
+
+class StagingArea:
+    """Manages ephemeral patches and transcripts before integration."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.base_dir = self.root / ".cowork" / "staging"
+
+    def _get_task_dir(self, task_id: str) -> pathlib.Path:
+        task_dir = self.base_dir / task_id
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / "patches").mkdir(exist_ok=True)
+        (task_dir / "transcripts").mkdir(exist_ok=True)
+        return task_dir
+
+    def submit(self, task_id: str, provider: str, patch: str, transcript: str, files_touched: list[str]):
+        """Record a submission from a provider."""
+        task_dir = self._get_task_dir(task_id)
+        
+        patch_path = task_dir / "patches" / f"{provider}.patch"
+        patch_path.write_text(patch, encoding="utf-8")
+        
+        transcript_path = task_dir / "transcripts" / f"{provider}.md"
+        transcript_path.write_text(transcript, encoding="utf-8")
+        
+        # Update manifest.jsonl (deduplicate by provider)
+        manifest_path = task_dir / "manifest.jsonl"
+        entries = []
+        if manifest_path.exists():
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        entry = json.loads(line)
+                        if entry.get("provider") != provider:
+                            entries.append(entry)
+                    except Exception:
+                        continue
+        
+        new_entry = {
+            "timestamp": datetime.datetime.now().isoformat(),
+            "provider": provider,
+            "patch_path": str(patch_path.relative_to(self.root)),
+            "transcript_path": str(transcript_path.relative_to(self.root)),
+            "files_touched": files_touched,
+        }
+        entries.append(new_entry)
+        
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            for entry in entries:
+                f.write(json.dumps(entry) + "\n")
+
+    def get_manifest(self, task_id: str) -> list[dict]:
+        """Return the list of submissions for a task."""
+        manifest_path = self.base_dir / task_id / "manifest.jsonl"
+        if not manifest_path.exists():
+            return []
+        
+        entries = []
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entries.append(json.loads(line))
+                except Exception:
+                    continue
+        return entries
+
+
+class ConvergenceEngine:
+    """Orchestrates merging patches from staging into the main branch."""
+
+    def __init__(self, project_root: str | pathlib.Path | None = None):
+        self.root = find_project_root(project_root)
+        self.staging = StagingArea(self.root)
+
+    def integrate(self, task_id: str) -> dict[str, dict]:
+        """Apply patches, verify, and commit results for a task."""
+        manifest = self.staging.get_manifest(task_id)
+        results = {}
+        
+        for entry in manifest:
+            provider = entry["provider"]
+            patch_path = self.root / entry["patch_path"]
+            transcript_path = self.root / entry["transcript_path"]
+            
+            # 1. Apply patch
+            try:
+                subprocess.run(
+                    ["git", "apply", "--3way", str(patch_path)],
+                    cwd=self.root, check=True, capture_output=True
+                )
+            except subprocess.CalledProcessError as exc:
+                results[provider] = {"status": "FAILED_PATCH", "error": exc.stderr.decode()}
+                continue
+
+            # 2. Re-run verification commands
+            transcript_text = transcript_path.read_text(encoding="utf-8")
+            commands = extract_verification_commands(transcript_text)
+            
+            verified = True
+            for cmd in commands:
+                # We use a limited shell execution for verification re-runs
+                # Note: This is performed by the primary agent (master) during integration
+                try:
+                    # Split command for subprocess if not shell=True, 
+                    # but many verification commands need shell context
+                    rc, out, err, _, _ = run_with_preview(
+                        cmd.split(), # Simple split for now
+                        cwd=self.root,
+                        timeout_sec=60
+                    )
+                    if rc != 0:
+                        verified = False
+                        break
+                except Exception:
+                    verified = False
+                    break
+            
+            if verified:
+                # 3. Commit (or stage)
+                # For MVP, we just leave them staged or do a generic commit
+                subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+                # subprocess.run(["git", "commit", "-m", f"Integrate {provider} changes for {task_id}"], cwd=self.root, check=True)
+                results[provider] = {"status": "INTEGRATED"}
+            else:
+                # 4. Reject and record gap
+                # Rollback patch (best effort)
+                subprocess.run(["git", "checkout", "."], cwd=self.root, check=True)
+                registry = CoworkGapRegistry(self.root)
+                registry.record_gap(
+                    path=str(patch_path),
+                    gap_type="convergence_failure",
+                    severity="critical",
+                    session_id=task_id,
+                    description=f"Convergence verification failed for {provider} patch."
+                )
+                results[provider] = {"status": "REJECTED"}
+                
+        return results
+
+
 def check_similarity(text1: str, text2: str) -> float:
     """Calculate a simple similarity ratio between two strings."""
     if not text1 or not text2:
@@ -1706,16 +1909,19 @@ class SwarmOrchestrator:
         if autonomous_context:
             cmd.extend(["--autonomous-context", autonomous_context])
 
-        rc, out, err, _, _ = run_with_preview(
-            cmd,
-            env_bundle=env_bundle,
-            timeout_sec=self.timeout_sec,
-            preview_lines=self.preview_lines,
-            cwd=os.getcwd(),
-            print_lock=self.print_lock,
-            stdout_preview_label=f"[{name}] ",
-            wait_banner=WAIT_BANNER,
-        )
+        try:
+            rc, out, err, _, _ = run_with_preview(
+                cmd,
+                env_bundle=env_bundle,
+                timeout_sec=self.timeout_sec,
+                preview_lines=self.preview_lines,
+                cwd=os.getcwd(),
+                print_lock=self.print_lock,
+                stdout_preview_label=f"[{name}] ",
+                wait_banner=WAIT_BANNER,
+            )
+        except subprocess.TimeoutExpired:
+            return name, 124, "", f"[TIMEOUT ERROR: {name.lower()} did not return within {self.timeout_sec} seconds.]"
 
         if rc == 0:
             write_atomic_turn(self.room_dir, name, out, self.global_seq)

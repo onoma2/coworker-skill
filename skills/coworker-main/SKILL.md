@@ -15,6 +15,7 @@ This directory contains the shared library (`coworker_lib.py`) and the executabl
 - `task-*.py`: Boilerplate generation wrappers.
 - `coworker-decide.py`: Record formal decisions in the consensus ledger.
 - `coworker-search.py`: Search the .cowork vault using SQLite FTS5.
+- `coworker-worktree.py`: Manage git worktrees and staging for isolated execution.
 - `brainstorm-coworkers.py`: Orchestrator for parallel multi-provider brainstorming.
 
 ## Script-First Rule

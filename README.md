@@ -12,7 +12,19 @@ Coworker Skill provides the infrastructure for agents to share **Technical Memor
 - **Industrial Hardening**: Event-driven polling, smart context truncation, and XML generation gates.
 - **Ultra-Easy Mode**: A zero-config, stateless command line for immediate interaction.
 
+## ⚡ Quick Start (Zero-Click Setup)
+
+To install the ecosystem and the universal `coworker` command in one go, paste this into your agent's chat:
+
+> "I want to install the Coworker Skill Ecosystem. Please run the `install.sh` script located in the root of this repository, verify the skills are active, and initialize a new vault in this project."
+
+Or run the one-liner in your terminal:
+```bash
+bash install.sh
+```
+
 ## 📂 Included Skills
+...
 | Skill | Function |
 | :--- | :--- |
 | **coworker-ask** | Targeted analysis of specific files. |

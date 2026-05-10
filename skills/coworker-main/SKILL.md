@@ -11,8 +11,8 @@ This directory contains the shared library (`coworker_lib.py`) and the executabl
 
 ## Structure
 - `coworker_lib.py`: Shared logic for project discovery, config loading, and subprocess execution.
-- `ask-*.py`: Analysis wrappers for Gemini, Ollama, Opencode, and Goose.
-- `task-*.py`: Boilerplate generation wrappers.
+- `ask-*.py`: Analysis wrappers for Gemini, Ollama, Opencode, Goose, and Codex.
+- `task-*.py`: Boilerplate generation wrappers for Gemini, Ollama, Opencode, Goose, and Codex.
 - `coworker-decide.py`: Record formal decisions in the consensus ledger.
 - `coworker-search.py`: Search the .cowork vault using SQLite FTS5.
 - `coworker-worktree.py`: Manage git worktrees and staging for isolated execution.

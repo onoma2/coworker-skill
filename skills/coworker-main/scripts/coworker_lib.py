@@ -39,7 +39,16 @@ _STRUCTURED_TAG_RE = re.compile(
 )
 _PROVIDER_ENV_NEEDLES: dict[str, tuple[str, ...]] = {
     "opencode": ("wal_checkpoint",),
+    "codex": ("config.toml", "execpolicy"),
 }
+
+
+def check_recursion_guard():
+    """Abort if the current process ancestry indicates a self-recursive loop."""
+    level = int(os.environ.get("COWORKER_LEVEL", "0"))
+    if level > 1:
+        print("[FATAL ERROR: Self-Recursion Loop Detected. Agent is trying to call itself.]", file=sys.stderr)
+        sys.exit(1)
 
 def visible_text(text: str) -> str:
     """Strip ANSI escape sequences and whitespace."""
@@ -364,6 +373,21 @@ def build_ollama_env(tool_name: str = "ollama") -> EnvBundle:
     env = os.environ.copy()
     base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
     return EnvBundle(env=env, base_dir=base)
+
+
+def build_codex_env(tool_name: str = "codex") -> EnvBundle:
+    """Initialize an isolated state directory for Codex."""
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f"coworker-{tool_name}-"))
+    # Inherit existing level and increment
+    level = int(os.environ.get("COWORKER_LEVEL", "0"))
+    
+    env = os.environ.copy()
+    env.update({
+        "XDG_STATE_HOME": str(base),
+        "CODEX_CONFIG_DIR": str(base),
+        "COWORKER_LEVEL": str(level + 1),
+    })
+    return EnvBundle(base_dir=base, env=env)
 
 def build_gemini_env(tool_name: str = "gemini") -> EnvBundle:
     env = os.environ.copy()
@@ -1354,6 +1378,18 @@ def looks_like_gemini_failure(stdout: str, stderr: str) -> bool:
     return any(needle in hay for needle in needles)
 
 
+def looks_like_codex_failure(stdout: str, stderr: str) -> bool:
+    hay = f"{stdout}\n{stderr}".lower()
+    needles = (
+        "quota exceeded",
+        "model",
+        "not found",
+        "not configured",
+        "unauthorized",
+    )
+    return any(needle in hay for needle in needles)
+
+
 def classify_provider_failure(
     provider: str,
     returncode: int,
@@ -1365,6 +1401,7 @@ def classify_provider_failure(
         "goose": looks_like_provider_failure,
         "ollama": looks_like_ollama_failure,
         "gemini": looks_like_gemini_failure,
+        "codex": looks_like_codex_failure,
     }.get(provider_name)
     provider_env_needles = _PROVIDER_ENV_NEEDLES.get(provider_name, ())
 
@@ -2215,6 +2252,7 @@ def run_with_preview(
     wait_banner: str = WAIT_BANNER,
     stdout_preview_label: str | None = None,
     stderr_preview_label: str | None = None,
+    stdin_text: str | None = None,
 ) -> tuple[int, str, str, int, int]:
     """Execute a command, stream a limited preview to stderr/stdout, and buffer the rest."""
     if print_lock:
@@ -2226,11 +2264,22 @@ def run_with_preview(
     proc = subprocess.Popen(
         cmd,
         text=True,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env_bundle.env if env_bundle else os.environ.copy(),
         cwd=str(cwd) if cwd else None,
     )
+
+    if stdin_text is not None:
+        def _write_stdin():
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except Exception:
+                pass
+        threading.Thread(target=_write_stdin, daemon=True).start()
+
     previous_handlers: dict[int, object] = {}
 
     def _signal_handler(signum: int, frame: object) -> None:

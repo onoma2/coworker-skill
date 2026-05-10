@@ -4,6 +4,7 @@
 - [[sessions/Index]]
 - [[consensus/Index]]
 - [[notes/Index]]
+- [[profiles/Index]]
 - [[VISION.md]]
 - [[AGENTS.md]]
 - [[templates/]]

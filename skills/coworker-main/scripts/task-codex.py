@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Delegate boilerplate generation to `codex run`.
+
+This keeps the user's original Kimi-style interface:
+  - ask for a specific file to be written
+  - get back a single file content block
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import subprocess
+import sys
+import shutil
+
+# Bootstrap library path
+lib_dir = pathlib.Path(__file__).resolve().parent
+if str(lib_dir) not in sys.path:
+    sys.path.insert(0, str(lib_dir))
+
+from coworker_lib import (
+    WAIT_BANNER,
+    CoworkSearch,
+    PromptPayload,
+    build_provider_result,
+    build_codex_env,
+    check_recursion_guard,
+    ensure_binary,
+    get_consensus_summary_text,
+    get_coworker_guidelines_text,
+    get_model_for_role,
+    get_recent_history_text,
+    looks_like_codex_failure,
+    looks_like_env_failure,
+    read_corpus,
+    render_generation_prompt,
+    resolve_text_input,
+    run_with_preview,
+    safe_file_write,
+    StaleFileError,
+    strip_fences,
+    validate_existing_paths,
+)
+
+
+DEFAULT_SYSTEM = (
+    "Generate clean, idiomatic code matching the style of any reference "
+    "provided. No explanations and no markdown fences. Output only the file "
+    "contents. If the request is underspecified, make the smallest reasonable "
+    "implementation. NEVER include explanations, apologies, or conversational "
+    "filler before or after the code block. Use <verification_command> tags "
+    "to provide a command that verifies the generated code."
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate boilerplate using Codex")
+    parser.add_argument("--spec", help="What to write")
+    parser.add_argument(
+        "--spec-file",
+        help="Read the spec text from a file instead of --spec",
+    )
+    parser.add_argument(
+        "spec_text",
+        nargs="?",
+        help="Positional fallback for the spec text when --spec is omitted",
+    )
+    parser.add_argument("--paths", nargs="*", help="Optional reference files for style/imports")
+    parser.add_argument("--context", help="Alias for the first path (for compatibility)")
+    parser.add_argument("--target", required=True, help="Output file path")
+    parser.add_argument(
+        "--system",
+        default=DEFAULT_SYSTEM,
+        help="Override the default generation instructions",
+    )
+    parser.add_argument(
+        "--model",
+        help="Codex model to use (default: codex-cli via config)",
+    )
+    parser.add_argument(
+        "--codex-bin",
+        default="codex",
+        help="Path to the codex executable",
+    )
+    parser.add_argument(
+        "--timeout-sec",
+        type=int,
+        default=300,
+        help="Kill the delegated CLI if it does not return within this many seconds",
+    )
+    parser.add_argument(
+        "--autonomous-context",
+        help="Extra context from technical memory to ground the generation",
+    )
+    parser.add_argument(
+        "--preview-lines",
+        type=int,
+        default=10,
+        help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
+    )
+    args = parser.parse_args()
+
+    # 0. Recursion Guard
+    check_recursion_guard()
+
+    try:
+        args.codex_bin = ensure_binary(args.codex_bin)
+    except FileNotFoundError:
+        print(f"[ENVIRONMENT ERROR: {args.codex_bin} not found on PATH]", file=sys.stderr)
+        return 127
+
+    try:
+        args.spec = resolve_text_input(
+            [args.spec, args.spec_text],
+            args.spec_file,
+            direct_flag="--spec",
+            file_flag="--spec-file",
+        )
+        
+        # Autonomous Search
+        if not args.autonomous_context:
+            try:
+                search = CoworkSearch()
+                args.autonomous_context = search.get_relevant_context(args.spec)
+            except Exception:
+                pass
+
+    except (ValueError, OSError) as exc:
+        print(f"[CONFIG ERROR: {exc}]", file=sys.stderr)
+        return 2
+
+    # Unify context/paths
+    paths = args.paths or []
+    if args.context and args.context not in paths:
+        paths.insert(0, args.context)
+
+    corpus = ""
+    if paths:
+        try:
+            paths = validate_existing_paths(paths)
+            corpus = read_corpus(paths)
+        except Exception as exc:
+            print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+            return 1
+
+    # 1. Resolve Model
+    model = args.model or get_model_for_role("task-codex", "codex")
+
+    # 2. Render Prompt
+    prompt = render_generation_prompt(
+        PromptPayload(
+            mode="generation",
+            primary_text=args.spec,
+            system=args.system,
+            corpus=corpus,
+            target=args.target,
+            guidelines=get_coworker_guidelines_text(),
+            consensus=get_consensus_summary_text(),
+            history=get_recent_history_text(),
+            autonomous_context=args.autonomous_context or "",
+        )
+    )
+
+    # 3. Setup Isolated Environment
+    env_bundle = build_codex_env("codex")
+
+    # 4. Execute Headless Codex
+    cmd = [args.codex_bin, "run", "--input", "-", "--output-format", "json"]
+    if model:
+        cmd.extend(["--model", model])
+
+    try:
+        returncode, out, err, out_head_len, err_head_len = run_with_preview(
+            cmd,
+            env_bundle=env_bundle,
+            timeout_sec=args.timeout_sec,
+            preview_lines=args.preview_lines,
+            cwd=os.getcwd(),
+            wait_banner=WAIT_BANNER,
+            stdin_text=prompt
+        )
+
+        result = build_provider_result(
+            "codex",
+            returncode,
+            out,
+            err,
+            stdout_head_len=out_head_len,
+            stderr_head_len=err_head_len,
+        )
+
+        if not result.ok:
+            if result.failure_kind == "environment":
+                print(f"[ENVIRONMENT ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
+            elif result.failure_kind == "provider":
+                print(f"[PROVIDER ERROR: {err[:err_head_len].strip()}]", file=sys.stderr)
+            else:
+                print(f"[RUNTIME ERROR: exit code {returncode}]", file=sys.stderr)
+                if err[err_head_len:]:
+                    print(err[err_head_len:].rstrip(), file=sys.stderr)
+            return returncode
+
+        content = strip_fences(result.stdout)
+        target = pathlib.Path(args.target)
+        
+        try:
+            safe_file_write(target, content)
+            print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
+        except StaleFileError as exc:
+            print(f"[ERROR: {exc}]", file=sys.stderr)
+            return 1
+
+        if err[err_head_len:]:
+            print(err[err_head_len:].rstrip(), file=sys.stderr)
+        return 0
+
+    finally:
+        if env_bundle:
+            shutil.rmtree(env_bundle.base_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

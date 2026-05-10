@@ -10,6 +10,7 @@ import argparse
 import datetime
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import time
@@ -70,12 +71,12 @@ def main() -> int:
 
     prev_content = ""
     turns_data = []
+    results_metadata = []
 
     print(f"=== ITERATE SESSION: {session_id} ===", file=sys.stderr)
     print(f"Room: {room_dir}\n", file=sys.stderr)
 
     try:
-        results_metadata = []
         for turn in range(1, args.max_turns + 1):
             print(f"--- TURN {turn}/{args.max_turns} ---", file=sys.stderr)
             
@@ -109,24 +110,31 @@ def main() -> int:
             if autonomous_context:
                 cmd.extend(["--autonomous-context", autonomous_context])
 
-            rc, out, err, _, _ = run_with_preview(
-                cmd,
-                env_bundle=None,
-                timeout_sec=args.timeout_sec,
-                preview_lines=10,
-                cwd=os.getcwd(),
-                wait_banner=WAIT_BANNER,
-                stdout_preview_label=f"[{args.provider}] "
-            )
+            try:
+                rc, out, err, _, _ = run_with_preview(
+                    cmd,
+                    env_bundle=None,
+                    timeout_sec=args.timeout_sec,
+                    preview_lines=10,
+                    cwd=os.getcwd(),
+                    wait_banner=WAIT_BANNER,
+                    stdout_preview_label=f"[{args.provider}] "
+                )
+                failure_kind = "timeout" if rc == 124 else ("provider" if rc != 0 else None)
+            except subprocess.TimeoutExpired:
+                rc, out, err = 124, "", f"[TIMEOUT ERROR: {args.provider} did not return within {args.timeout_sec} seconds.]"
+                failure_kind = "timeout"
 
             if rc != 0:
                 print(f"[ERROR: turn {turn} failed with exit code {rc}]", file=sys.stderr)
                 if err: print(err, file=sys.stderr)
+                results_metadata.append({"name": args.provider, "rc": rc, "failure_kind": failure_kind})
                 break
 
             # Write turn to room
             write_atomic_turn(room_dir, args.provider, out, turn)
             turns_data.append((args.provider, out))
+            results_metadata.append({"name": args.provider, "rc": rc, "failure_kind": failure_kind})
 
             # Convergence Check (Similarity)
             if turn > 1:
@@ -149,7 +157,8 @@ def main() -> int:
                 "provider": args.provider,
                 "max_turns": args.max_turns,
                 "turns_completed": len(turns_data),
-                "room_dir": str(room_dir)
+                "room_dir": str(room_dir),
+                "results": results_metadata
             },
             project_root=root
         )

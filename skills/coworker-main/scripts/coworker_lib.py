@@ -1871,69 +1871,107 @@ class ConvergenceEngine:
         self.staging = StagingArea(self.root)
 
     def integrate(self, task_id: str) -> dict[str, dict]:
-        """Apply patches, verify, and commit results for a task."""
+        """Apply patches, verify, and commit results for a task using an isolated worktree."""
         manifest = self.staging.get_manifest(task_id)
-        results = {}
-        
-        for entry in manifest:
-            provider = entry["provider"]
-            patch_path = self.root / entry["patch_path"]
-            transcript_path = self.root / entry["transcript_path"]
-            
-            # 1. Apply patch
-            try:
-                subprocess.run(
-                    ["git", "apply", "--3way", str(patch_path)],
-                    cwd=self.root, check=True, capture_output=True
-                )
-            except subprocess.CalledProcessError as exc:
-                results[provider] = {"status": "FAILED_PATCH", "error": exc.stderr.decode()}
-                continue
+        if not manifest:
+            return {}
 
-            # 2. Re-run verification commands
-            transcript_text = transcript_path.read_text(encoding="utf-8")
-            commands = extract_verification_commands(transcript_text)
-            
-            verified = True
-            for cmd in commands:
-                # We use a limited shell execution for verification re-runs
-                # Note: This is performed by the primary agent (master) during integration
+        results = {}
+        manager = WorktreeManager(self.root)
+        
+        # 1. Create ephemeral worktree for integration
+        ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        wt_name = f"conv-{task_id}-{ts}"
+        branch_name = f"cowork/convergence-{task_id}"
+        
+        try:
+            wt_path = manager.create(wt_name, branch=branch_name)
+        except Exception as e:
+            return {"error": {"status": "FAILED_SETUP", "error": f"Failed to create worktree: {e}"}}
+
+        try:
+            all_verified = True
+            for entry in manifest:
+                provider = entry["provider"]
+                patch_path = self.root / entry["patch_path"]
+                transcript_path = self.root / entry["transcript_path"]
+                
+                # A. Apply patch in worktree
                 try:
-                    rc, out, err, _, _ = run_with_preview(
-                        ["bash", "-c", cmd], 
-                        env_bundle=None,
-                        preview_lines=5,
-                        cwd=self.root,
-                        timeout_sec=60
+                    subprocess.run(
+                        ["git", "apply", "--3way", str(patch_path)],
+                        cwd=wt_path, check=True, capture_output=True
                     )
-                    if rc != 0:
+                except subprocess.CalledProcessError as exc:
+                    results[provider] = {"status": "FAILED_PATCH", "error": exc.stderr.decode()}
+                    all_verified = False
+                    continue
+
+                # B. Re-run verification commands in worktree
+                transcript_text = transcript_path.read_text(encoding="utf-8")
+                commands = extract_verification_commands(transcript_text)
+                
+                verified = True
+                for cmd in commands:
+                    try:
+                        rc, out, err, _, _ = run_with_preview(
+                            ["bash", "-c", cmd], 
+                            env_bundle=None,
+                            preview_lines=5,
+                            cwd=wt_path,
+                            timeout_sec=60
+                        )
+                        if rc != 0:
+                            verified = False
+                            break
+                    except Exception:
                         verified = False
                         break
-                except Exception:
-                    verified = False
-                    break
-            
-            if verified:
-                # 3. Commit (or stage)
-                # For MVP, we just leave them staged or do a generic commit
-                subprocess.run(["git", "add", "."], cwd=self.root, check=True)
-                # subprocess.run(["git", "commit", "-m", f"Integrate {provider} changes for {task_id}"], cwd=self.root, check=True)
-                results[provider] = {"status": "INTEGRATED"}
-            else:
-                # 4. Reject and record gap
-                # Rollback patch (best effort)
-                subprocess.run(["git", "checkout", "."], cwd=self.root, check=True)
-                registry = CoworkGapRegistry(self.root)
-                registry.record_gap(
-                    path=str(patch_path),
-                    gap_type="convergence_failure",
-                    severity="critical",
-                    session_id=task_id,
-                    description=f"Convergence verification failed for {provider} patch."
-                )
-                results[provider] = {"status": "REJECTED"}
                 
-        return results
+                if verified:
+                    # Stage verified changes
+                    subprocess.run(["git", "add", "."], cwd=wt_path, check=True)
+                    results[provider] = {"status": "VERIFIED"}
+                else:
+                    all_verified = False
+                    results[provider] = {"status": "REJECTED"}
+                    registry = CoworkGapRegistry(self.root)
+                    registry.record_gap(
+                        path=str(patch_path),
+                        gap_type="convergence_failure",
+                        severity="critical",
+                        session_id=task_id,
+                        description=f"Convergence verification failed for {provider} patch in isolated worktree."
+                    )
+
+            # 2. Finalize: Merge back if ALL verified
+            if all_verified and results:
+                # Commit all verified changes in the branch
+                subprocess.run(["git", "commit", "-m", f"Verified convergence for task {task_id}"], cwd=wt_path, check=True)
+                
+                # Merge branch back to main
+                main_branch = subprocess.run(
+                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                    cwd=self.root, capture_output=True, text=True, check=True
+                ).stdout.strip()
+                
+                try:
+                    subprocess.run(["git", "merge", branch_name], cwd=self.root, check=True, capture_output=True)
+                    for p in results:
+                        results[p]["status"] = "INTEGRATED"
+                except subprocess.CalledProcessError as e:
+                    # Merge conflict with main branch?
+                    return {"error": {"status": "MERGE_CONFLICT", "error": e.stderr.decode()}}
+            
+            return results
+
+        finally:
+            # 3. Cleanup: Remove worktree and ephemeral branch
+            try:
+                manager.remove(wt_name)
+                subprocess.run(["git", "branch", "-D", branch_name], cwd=self.root, check=False, capture_output=True)
+            except Exception:
+                pass
 
 
 class StaleFileError(Exception):

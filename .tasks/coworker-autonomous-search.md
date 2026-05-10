@@ -1,31 +1,30 @@
 # coworker-autonomous-search
 
 ## Goal
-Automate the "Search First" iron law by integrating autonomous technical memory retrieval into the core orchestration scripts. Orchestrators should automatically query the .cowork FTS5 index based on the input question/proposal and inject relevant past decisions into the coworker prompts.
+Implement a background worker system that autonomously performs health audits, vision checks, and gap detection. This operationalizes the 'Background Workers' (F17) pattern and the 'Vault Integrity Subsystem' design (d208).
 
 ## Key files
-- `skills/coworker-main/scripts/coworker_lib.py` — core search and prompt rendering logic
-- `skills/coworker-main/scripts/brainstorm-coworkers.py` — automated search injection for brainstorms
-- `skills/coworker-main/scripts/coworker-vote.py` — automated search injection for votes
-- `skills/coworker-main/scripts/coworker-decide.py` — indexing verification
+- `skills/coworker-main/scripts/coworker-worker.py` — background worker wrapper
+- `skills/coworker-main/scripts/coworker_lib.py` — `VaultWatchdog` and `HealthDashboard` classes
+- `.cowork/HEALTH.md` — visual pulse of the project
 
 ## Decisions log
-- 2026-05-10: Decided to automate the "Search First" mandate to ensure all coworker interactions are grounded in past decisions without manual intervention.
-- 2026-05-10: Completed autonomous search automation: all orchestrators (`brainstorm`, `vote`) and helpers (`ask-*`, `task-*`) now perform automatic vault searches. Verified with a real-life brainstorm run.
+- 2026-05-10: Initialized 'Autonomous Auditor' (d211) to move from reactive to continuous project health enforcement.
 
 ## Open questions
-- None. (Distillation decided: use first-line summaries of Top 5 decisions to avoid context bloat).
+- [ ] How to handle process priority (niceness) for background workers?
+- [ ] Should we use a crontab-like scheduler or a simple sleep loop?
+- [ ] How to visualize metrics in `HEALTH.md` without complex graphing libraries (sticking to standard Markdown/Unicode)?
 
-## Completed steps
-- [x] Automated Retrieval: add failing tests for `CoworkSearch.get_relevant_context(query)` that returns a formatted prompt block of related decisions.
-- [x] Brainstorm Integration: add failing tests for `brainstorm-coworkers.py` ensuring the final payload includes an `autonomous_context` field populated from search.
-- [x] Vote Integration: add failing tests for `coworker-vote.py` ensuring the proposal sent to providers is augmented with relevant vault history.
-- [x] Integrated `CoworkSearch` into all individual `ask-*` and `task-*` helpers for standalone autonomy.
+## Next TDD tracks
+- [ ] Worker Wrapper: add tests for `coworker-worker.py` spawning detached processes and logging to a dedicated worker log.
+- [ ] Watchdog Heartbeat: verify `VaultWatchdog` can detect a worker that stops outputting and record a gap.
+- [ ] Metric Synthesis: verify `HealthDashboard` can correctly calculate parity/drift/creep from the vault.
 
 ## TDD readiness
-- Automated Retrieval: ready (FTS5 search is already implemented, needs prompt-formatter).
-- Orchestrator Wiring: ready (wrappers use `PromptPayload` which can be extended).
+- Background Spawning: ready (can reuse `run_with_preview` logic with `is_background=True` style).
+- FTS5 Metrics: ready (can query the existing search.db).
 
 ## Notes
-- Pattern: "Search-Augmented Generation" (SAG) for agents.
-- Goal: zero-effort grounding.
+- Pattern: F17 (Background Workers).
+- Priority: High (Hardens project integrity).

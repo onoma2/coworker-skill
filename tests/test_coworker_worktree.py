@@ -160,3 +160,46 @@ def test_convergence_engine_fails_on_red(repo_with_commit):
     # Should have recorded a gap
     gaps = coworker_lib.CoworkGapRegistry(repo_with_commit).get_all_gaps()
     assert any("Convergence verification failed" in g["description"] for g in gaps)
+
+def test_convergence_engine_uses_worktrees(repo_with_commit):
+    root = repo_with_commit
+    # 1. Create a patch that fails verification
+    (root / "fail.py").write_text("print('fail')", encoding="utf-8")
+    subprocess.run(["git", "add", "fail.py"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-m", "add fail script"], cwd=root, check=True)
+    
+    # Modify it so we can create a patch
+    (root / "fail.py").write_text("print('fail modified')", encoding="utf-8")
+    patch = subprocess.run(["git", "diff"], cwd=root, capture_output=True, text=True).stdout
+    subprocess.run(["git", "checkout", "fail.py"], cwd=root, check=True) # Reset main
+    
+    # 2. Setup StagingArea
+    staging = coworker_lib.StagingArea(root)
+    # Transcript with a failing command
+    transcript = """
+<verification_command>
+python3 fail.py && exit 1
+</verification_command>
+"""
+    staging.submit("task-fail-wt", "p1", patch, transcript, ["fail.py"])
+    
+    # 3. Create a 'dirty' file in main repo to test isolation
+    (root / "user_edit.txt").write_text("precious data", encoding="utf-8")
+    
+    # 4. Integrate
+    engine = coworker_lib.ConvergenceEngine(root)
+    results = engine.integrate("task-fail-wt")
+    
+    # 5. Verify results
+    assert results["p1"]["status"] == "REJECTED"
+    # Main repo should be untouched
+    assert (root / "user_edit.txt").exists()
+    assert (root / "user_edit.txt").read_text() == "precious data"
+    assert (root / "fail.py").read_text() == "print('fail')" # No modification applied
+    
+    # Check that no worktrees were left behind
+    # Note: list_worktrees might return empty if the root itself is not a worktree in a simple test repo
+    manager = coworker_lib.WorktreeManager(root)
+    wts = manager.list_worktrees()
+    # Ensure our ephemeral one is gone
+    assert not any(wt["name"] == "task-fail-wt" for wt in wts)

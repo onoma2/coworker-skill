@@ -6,6 +6,8 @@ import threading
 import os
 import signal
 import subprocess
+import importlib.util
+from unittest.mock import patch
 
 # Bootstrap library path
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -14,6 +16,18 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import coworker_lib
+
+
+def _load_script_module(name: str, filename: str):
+    path = SCRIPTS_DIR / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+coworker_worker = _load_script_module("coworker_worker", "coworker-worker.py")
 
 def test_run_with_preview_is_instant():
     # Verify that the runner responds to output instantly without polling delays
@@ -85,3 +99,44 @@ def test_kill_child_reaps_process_group():
         assert False, "Process group should be reaped"
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def test_worker_stop_refuses_unowned_pid(monkeypatch, capsys):
+    monkeypatch.setattr(coworker_worker, "_read_pid", lambda: 4242)
+    monkeypatch.setattr(coworker_worker, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(coworker_worker, "_write_stop_signal", lambda: None)
+    monkeypatch.setattr(coworker_worker, "_clear_pid", lambda: None)
+    monkeypatch.setattr(coworker_worker, "_pid_looks_like_our_worker", lambda pid: False)
+
+    with patch.object(coworker_worker.os, "kill") as mock_kill:
+        rc = coworker_worker._stop_background()
+
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "refusing to stop unmanaged pid" in out
+    mock_kill.assert_not_called()
+
+
+def test_worker_stop_allows_owned_pid(monkeypatch, capsys):
+    monkeypatch.setattr(coworker_worker, "_read_pid", lambda: 4242)
+    monkeypatch.setattr(coworker_worker, "_is_pid_alive", lambda pid: False)
+    monkeypatch.setattr(coworker_worker, "_write_stop_signal", lambda: None)
+    monkeypatch.setattr(coworker_worker, "_clear_pid", lambda: None)
+    monkeypatch.setattr(coworker_worker, "_pid_looks_like_our_worker", lambda pid: True)
+
+    with patch.object(coworker_worker.os, "kill") as mock_kill:
+        rc = coworker_worker._stop_background()
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "stopped: 4242" in out
+    mock_kill.assert_not_called()
+
+
+def test_pytest_ini_limits_collection_to_tests():
+    config = REPO_ROOT / "pytest.ini"
+    assert config.exists()
+
+    text = config.read_text(encoding="utf-8")
+    assert "testpaths = tests" in text
+    assert "norecursedirs = ref .cowork" in text

@@ -85,6 +85,43 @@ def _clear_stop_signal() -> None:
         pass
 
 
+def _pid_looks_like_our_worker(pid: int) -> bool:
+    """Best-effort identity check before signaling a PID from worker.pid.
+
+    This stays stdlib-only and handles Windows separately because git hooks and
+    copied skill folders may run on hosts without Unix `/proc`.
+    """
+    if pid <= 0:
+        return False
+
+    try:
+        if os.name == "nt":
+            command = [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"$p=Get-CimInstance Win32_Process -Filter \"ProcessId = {pid}\"; if ($p) {{ $p.CommandLine }}",
+            ]
+        else:
+            command = ["ps", "-p", str(pid), "-o", "args="]
+
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        cmdline = completed.stdout.strip()
+    except Exception:
+        return False
+
+    if not cmdline:
+        return False
+
+    return SCRIPT_PATH.name in cmdline and "_serve" in cmdline
+
+
 def _resolve_attr(module: Any, *names: str) -> Any:
     for name in names:
         if hasattr(module, name):
@@ -263,6 +300,10 @@ def _stop_background() -> int:
     if pid is None:
         print("not running")
         return 0
+
+    if _is_pid_alive(pid) and not _pid_looks_like_our_worker(pid):
+        print(f"refusing to stop unmanaged pid: {pid}")
+        return 1
 
     _write_stop_signal()
 

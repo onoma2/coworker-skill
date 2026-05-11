@@ -149,7 +149,7 @@ class TestAskWrappersUseProviderReadsFilesMode:
     """Verify ask-* wrappers pass context_paths instead of inlining corpus."""
 
     @patch.object(ask_codex, "ensure_binary", return_value="codex")
-    @patch.object(ask_codex, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(ask_codex, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(ask_codex, "resolve_text_input", return_value="What is this?")
     @patch.object(ask_codex, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(ask_codex, "get_coworker_guidelines_text", return_value="")
@@ -177,7 +177,7 @@ class TestAskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(ask_goose, "ensure_binary", return_value="goose")
-    @patch.object(ask_goose, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(ask_goose, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(ask_goose, "resolve_text_input", return_value="What is this?")
     @patch.object(ask_goose, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(ask_goose, "get_coworker_guidelines_text", return_value="")
@@ -203,7 +203,7 @@ class TestAskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(ask_gemini, "ensure_binary", return_value="gemini")
-    @patch.object(ask_gemini, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(ask_gemini, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(ask_gemini, "resolve_text_input", return_value="What is this?")
     @patch.object(ask_gemini, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(ask_gemini, "get_coworker_guidelines_text", return_value="")
@@ -229,7 +229,7 @@ class TestAskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(ask_ollama, "ensure_binary", return_value="ollama")
-    @patch.object(ask_ollama, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(ask_ollama, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(ask_ollama, "resolve_text_input", return_value="What is this?")
     @patch.object(ask_ollama, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(ask_ollama, "get_coworker_guidelines_text", return_value="")
@@ -262,7 +262,7 @@ class TestTaskWrappersUseProviderReadsFilesMode:
     """Verify task-* wrappers pass context_paths instead of inlining corpus."""
 
     @patch.object(task_codex, "ensure_binary", return_value="codex")
-    @patch.object(task_codex, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(task_codex, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(task_codex, "resolve_text_input", return_value="Generate auth")
     @patch.object(task_codex, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(task_codex, "get_coworker_guidelines_text", return_value="")
@@ -293,7 +293,7 @@ class TestTaskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(task_goose, "ensure_binary", return_value="goose")
-    @patch.object(task_goose, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(task_goose, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(task_goose, "resolve_text_input", return_value="Generate auth")
     @patch.object(task_goose, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(task_goose, "get_coworker_guidelines_text", return_value="")
@@ -322,7 +322,7 @@ class TestTaskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(task_gemini, "ensure_binary", return_value="gemini")
-    @patch.object(task_gemini, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(task_gemini, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(task_gemini, "resolve_text_input", return_value="Generate auth")
     @patch.object(task_gemini, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(task_gemini, "get_coworker_guidelines_text", return_value="")
@@ -351,7 +351,7 @@ class TestTaskWrappersUseProviderReadsFilesMode:
         assert "<corpus>" not in prompt
 
     @patch.object(task_ollama, "ensure_binary", return_value="ollama")
-    @patch.object(task_ollama, "validate_existing_paths", side_effect=lambda p: p)
+    @patch.object(task_ollama, "validate_existing_paths", side_effect=lambda p, **_: p)
     @patch.object(task_ollama, "resolve_text_input", return_value="Generate auth")
     @patch.object(task_ollama, "CoworkSearch", side_effect=Exception("skip search"))
     @patch.object(task_ollama, "get_coworker_guidelines_text", return_value="")

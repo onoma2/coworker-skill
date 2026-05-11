@@ -682,7 +682,7 @@ def test_ask_ollama_forwards_prompt_and_selected_model(tmp_path):
 
 def test_ask_gemini_timeout_reports_selected_model(monkeypatch, capsys):
     monkeypatch.setattr(ask_gemini, "ensure_binary", lambda _: "/tmp/fake-gemini")
-    monkeypatch.setattr(ask_gemini, "validate_existing_paths", lambda paths: list(paths))
+    monkeypatch.setattr(ask_gemini, "validate_existing_paths", lambda paths, **_: list(paths))
     monkeypatch.setattr(ask_gemini, "resolve_text_input", lambda *args, **kwargs: "question text")
     monkeypatch.setattr(ask_gemini, "get_coworker_guidelines_text", lambda: "")
     monkeypatch.setattr(ask_gemini, "get_consensus_summary_text", lambda: "")

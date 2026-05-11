@@ -1248,15 +1248,62 @@ def find_project_root(start: str | pathlib.Path | None = None) -> pathlib.Path:
     return curr
 
 
+def resolve_repo_path(
+    path: str | pathlib.Path,
+    *,
+    project_root: str | pathlib.Path | None = None,
+    must_exist: bool = False,
+    flag: str = "path",
+) -> pathlib.Path:
+    """Resolve a user-provided path and ensure it stays inside the project root.
+
+    Accepts platform-native paths and normalizes Windows-style relative separators
+    when running on non-Windows hosts so tests and copied skills behave consistently.
+    """
+    root = find_project_root(project_root).resolve()
+    raw = os.fspath(path)
+
+    # On POSIX, normalize Windows-style relative separators for portability.
+    normalized_raw = raw
+    if os.name != "nt" and "\\" in normalized_raw:
+        normalized_raw = normalized_raw.replace("\\", "/")
+
+    # Reject Windows absolute paths on non-Windows hosts explicitly because
+    # pathlib would otherwise treat them as relative literals.
+    win_path = pathlib.PureWindowsPath(raw)
+    if os.name != "nt" and win_path.is_absolute() and not raw.startswith("/"):
+        raise ValueError(f"{flag} points outside the project root: {path}")
+
+    candidate = pathlib.Path(normalized_raw)
+    resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{flag} points outside the project root: {path}") from exc
+
+    if must_exist and not resolved.exists():
+        raise ValueError(f"{flag} contains missing path(s): {path}")
+
+    return resolved
+
+
 def infer_project_root(paths: Iterable[str], fallback: str | pathlib.Path | None = None) -> pathlib.Path:
     """Infer the most relevant project root from explicit input paths."""
+    first_candidate: pathlib.Path | None = None
     for raw in paths:
         candidate = pathlib.Path(raw).resolve()
         if candidate.is_file():
             candidate = candidate.parent
+        elif not candidate.exists():
+            candidate = candidate.parent
+        if first_candidate is None:
+            first_candidate = candidate
         root = find_project_root(candidate)
         if (root / ".git").exists() or (root / ".cowork").exists():
             return root
+    if first_candidate is not None:
+        return first_candidate
     return find_project_root(fallback)
 
 
@@ -2504,15 +2551,24 @@ def resolve_text_input(
     return stripped
 
 
-def validate_existing_paths(paths: Iterable[str], *, flag: str = "--paths") -> list[str]:
+def validate_existing_paths(
+    paths: Iterable[str],
+    *,
+    flag: str = "--paths",
+    project_root: str | pathlib.Path | None = None,
+) -> list[str]:
+    root = find_project_root(project_root).resolve()
     resolved: list[str] = []
     missing: list[str] = []
     for raw in paths:
-        path = pathlib.Path(raw)
-        if path.exists():
-            resolved.append(raw)
-        else:
-            missing.append(raw)
+        try:
+            path = resolve_repo_path(raw, project_root=root, must_exist=True, flag=flag)
+            resolved.append(normalize_path_to_posix(path.relative_to(root)))
+        except ValueError as exc:
+            if "missing path(s)" in str(exc):
+                missing.append(raw)
+            else:
+                raise
     if missing:
         raise ValueError(f"{flag} contains missing path(s): {', '.join(missing)}")
     return resolved
@@ -3041,10 +3097,8 @@ class StaleFileError(Exception):
 @enforce_vault
 def safe_file_write(path: str | pathlib.Path, content: str, project_root: str | pathlib.Path | None = None) -> None:
     """Write content to a file, aborting if the file has uncommitted git changes."""
-    root = find_project_root(project_root)
-    file_path = pathlib.Path(path)
-    if not file_path.is_absolute():
-        file_path = root / file_path
+    root = find_project_root(project_root).resolve()
+    file_path = resolve_repo_path(path, project_root=root, flag="target path")
 
     # Check for uncommitted changes if the file exists
     if file_path.exists():

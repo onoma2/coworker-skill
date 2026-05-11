@@ -3,6 +3,7 @@ import sys
 import pytest
 import subprocess
 import os
+from pathlib import PureWindowsPath
 
 # Bootstrap library path
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -54,3 +55,55 @@ def test_safe_file_write_allows_new_untracked_file(clean_repo):
     coworker_lib.safe_file_write(file_path, "new content", project_root=clean_repo)
     
     assert file_path.read_text(encoding="utf-8") == "new content"
+
+
+def test_safe_file_write_rejects_relative_escape(clean_repo):
+    outside = clean_repo.parent / "escape.txt"
+
+    with pytest.raises(ValueError, match="outside the project root"):
+        coworker_lib.safe_file_write("../escape.txt", "agent content", project_root=clean_repo)
+
+    assert not outside.exists()
+
+
+def test_safe_file_write_rejects_absolute_escape(clean_repo):
+    outside = clean_repo.parent / "absolute-escape.txt"
+
+    with pytest.raises(ValueError, match="outside the project root"):
+        coworker_lib.safe_file_write(outside, "agent content", project_root=clean_repo)
+
+    assert not outside.exists()
+
+
+def test_safe_file_write_normalizes_windows_relative_path_inside_repo(clean_repo):
+    win_path = PureWindowsPath("nested") / "file.txt"
+
+    coworker_lib.safe_file_write(win_path, "new content", project_root=clean_repo)
+
+    assert (clean_repo / "nested" / "file.txt").read_text(encoding="utf-8") == "new content"
+
+
+def test_validate_existing_paths_rejects_relative_escape(clean_repo):
+    outside = clean_repo.parent / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="outside the project root"):
+        coworker_lib.validate_existing_paths(["../outside.txt"], project_root=clean_repo)
+
+
+def test_validate_existing_paths_rejects_absolute_escape(clean_repo):
+    outside = clean_repo.parent / "outside-abs.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="outside the project root"):
+        coworker_lib.validate_existing_paths([str(outside)], project_root=clean_repo)
+
+
+def test_validate_existing_paths_normalizes_windows_relative_path_inside_repo(clean_repo):
+    nested = clean_repo / "docs" / "note.md"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_text("ok", encoding="utf-8")
+
+    resolved = coworker_lib.validate_existing_paths([str(PureWindowsPath("docs") / "note.md")], project_root=clean_repo)
+
+    assert resolved == ["docs/note.md"]

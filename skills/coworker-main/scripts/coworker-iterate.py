@@ -27,6 +27,7 @@ from coworker_lib import (
     ensure_cowork_init,
     find_skill_root,
     format_result_section,
+    infer_project_root,
     log_session,
     read_room_state,
     run_with_preview,
@@ -42,7 +43,8 @@ def main() -> int:
     parser.add_argument("--timeout-sec", type=int, default=180)
     args = parser.parse_args()
 
-    root = ensure_cowork_init()
+    project_root = infer_project_root(args.paths, fallback=os.getcwd())
+    root = ensure_cowork_init(project_root)
     skill_root = find_skill_root()
     task_scripts = skill_root / "coworker-main" / "scripts"
     
@@ -116,7 +118,7 @@ def main() -> int:
                     env_bundle=None,
                     timeout_sec=args.timeout_sec,
                     preview_lines=10,
-                    cwd=os.getcwd(),
+                    cwd=str(project_root),
                     wait_banner=WAIT_BANNER,
                     stdout_preview_label=f"[{args.provider}] "
                 )

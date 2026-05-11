@@ -1,10 +1,16 @@
 # Task Board
 _Updated: 2026-05-11_
 
-## 🔴 [coworker-leaderboard] — implement fact-based model selection via public/local benchmarks (Move 9)
+## 🔴 [coworker-audit-hardening-pass] — harden repo path boundaries, worker stop safety, and test collection
 **Status:** active
-**Where I stopped:** Initiated Move 9 based on LMSYS data model.
-**Next action:** Implement `coworker-leaderboard.py` data fetcher and mapping logic.
+**Where I stopped:** Implemented repo-bounded path resolution, Windows-aware wrapper root inference, worker pid ownership checks, and `pytest.ini`; targeted suites are green, but bare `pytest -q` still has unrelated async/home-permission/vote-shape failures.
+**Next action:** Decide whether to keep this task open for the remaining unrelated test debt or pause it and switch back to the original leaderboard/model-selection work.
+**Branch:** main
+
+## 🟡 [coworker-leaderboard] — implement fact-based model selection via public/local benchmarks (Move 9)
+**Status:** paused
+**Where I stopped:** Paused after the model-tier/file-passing work landed so the new hardening audit can be addressed first.
+**Next action:** Resume `coworker-leaderboard.py` data fetcher and mapping logic after the path-safety and test-harness fixes land.
 **Branch:** main
 
 ## 🟡 [coworker-semantic-memory] — implement FastEmbed vector retrieval for technical memory (Move 7)
@@ -30,4 +36,3 @@ _Updated: 2026-05-11_
 **Where I stopped:** Brainstorm synthesized; design doc saved. Awaiting user direction on which Phase to implement and ambiguity resolution.
 **Next action:** Resolve open questions (classifier type, config layer, Phase scope) then implement `classify_complexity()` and tiered role expansion in wrappers.
 **Branch:** main
-

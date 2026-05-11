@@ -25,6 +25,7 @@ from coworker_lib import (
     get_coworker_guidelines_text,
     get_model_for_role,
     get_recent_history_text,
+    infer_project_root,
     read_corpus,
     render_analysis_prompt,
     resolve_text_input,
@@ -102,7 +103,8 @@ def main() -> int:
         print("[ERROR: goose executable not found]", file=sys.stderr)
         return 127
     try:
-        args.paths = validate_existing_paths(args.paths)
+        project_root = infer_project_root(args.paths, fallback=os.getcwd())
+        args.paths = validate_existing_paths(args.paths, project_root=project_root)
         args.question = resolve_text_input(
             [args.question, args.question_text],
             args.question_file,
@@ -152,6 +154,7 @@ def main() -> int:
             env_bundle=build_goose_env("goose"),
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
+            cwd=str(project_root),
             wait_banner=WAIT_BANNER,
         )
     except subprocess.TimeoutExpired:

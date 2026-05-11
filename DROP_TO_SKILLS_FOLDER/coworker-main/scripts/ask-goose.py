@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from coworker_lib import (
     get_coworker_guidelines_text,
     get_model_for_role,
     get_recent_history_text,
+    infer_project_root,
     read_corpus,
     render_analysis_prompt,
     resolve_text_input,
@@ -88,6 +90,11 @@ def main() -> int:
         default=10,
         help="Stream up to this many non-empty preview lines from the delegated CLI immediately",
     )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("COWORKER_GOOSE_MODEL", get_model_for_role("ask-goose", "goose", "")),
+        help="Goose model to use (default: use provider's own default or .cowork/config.json)",
+    )
     args = parser.parse_args()
 
     try:
@@ -96,7 +103,8 @@ def main() -> int:
         print("[ERROR: goose executable not found]", file=sys.stderr)
         return 127
     try:
-        args.paths = validate_existing_paths(args.paths)
+        project_root = infer_project_root(args.paths, fallback=os.getcwd())
+        args.paths = validate_existing_paths(args.paths, project_root=project_root)
         args.question = resolve_text_input(
             [args.question, args.question_text],
             args.question_file,
@@ -121,12 +129,13 @@ def main() -> int:
             mode="analysis",
             primary_text=args.question,
             system=args.system,
-            corpus=read_corpus(args.paths),
+            corpus="",
+            context_paths=tuple(args.paths),
             guidelines=get_coworker_guidelines_text(),
             consensus=get_consensus_summary_text(),
             history=get_recent_history_text(),
             autonomous_context=args.autonomous_context or "",
-            use_attached_files=False,
+            use_attached_files=True,
         )
     )
 
@@ -145,6 +154,7 @@ def main() -> int:
             env_bundle=build_goose_env("goose"),
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
+            cwd=str(project_root),
             wait_banner=WAIT_BANNER,
         )
     except subprocess.TimeoutExpired:

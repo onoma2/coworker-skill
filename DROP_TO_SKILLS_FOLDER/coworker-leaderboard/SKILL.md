@@ -1,4 +1,10 @@
-# coworker-leaderboard
+---
+name: coworker-leaderboard
+description: Rank and evaluate locally available coworker models against public benchmarks.
+disable-model-invocation: true
+---
+
+# Coworker Leaderboard
 
 Rank and evaluate models available via your local providers based on public benchmarks.
 

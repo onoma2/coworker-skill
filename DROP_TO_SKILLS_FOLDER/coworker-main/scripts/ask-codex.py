@@ -33,6 +33,7 @@ from coworker_lib import (
     get_coworker_guidelines_text,
     get_model_for_role,
     get_recent_history_text,
+    infer_project_root,
     looks_like_codex_failure,
     looks_like_env_failure,
     read_corpus,
@@ -99,7 +100,8 @@ def main() -> int:
         return 127
 
     try:
-        args.paths = validate_existing_paths(args.paths or [])
+        project_root = infer_project_root(args.paths or [], fallback=os.getcwd())
+        args.paths = validate_existing_paths(args.paths or [], project_root=project_root)
         args.question = resolve_text_input(
             [args.question, args.question_text],
             args.question_file,
@@ -128,12 +130,13 @@ def main() -> int:
             mode="analysis",
             primary_text=args.question,
             system=args.system,
-            corpus=read_corpus(args.paths),
+            corpus="",
+            context_paths=tuple(args.paths),
             guidelines=get_coworker_guidelines_text(),
             consensus=get_consensus_summary_text(),
             history=get_recent_history_text(),
             autonomous_context=args.autonomous_context or "",
-            use_attached_files=False,
+            use_attached_files=True,
         )
     )
 
@@ -156,7 +159,7 @@ def main() -> int:
             env_bundle,
             args.timeout_sec,
             args.preview_lines,
-            cwd=os.getcwd(),
+            cwd=str(project_root),
             wait_banner=WAIT_BANNER,
             stdin_text=prompt
         )

@@ -37,6 +37,7 @@ from coworker_lib import (
     get_coworker_guidelines_text,
     get_model_for_role,
     get_recent_history_text,
+    infer_project_root,
     read_corpus,
     render_analysis_prompt,
     resolve_text_input,
@@ -131,7 +132,8 @@ def main() -> int:
         print("[ERROR: opencode executable not found]", file=sys.stderr)
         return 127
     try:
-        args.paths = validate_existing_paths(args.paths)
+        project_root = infer_project_root(args.paths, fallback=os.getcwd())
+        args.paths = validate_existing_paths(args.paths, project_root=project_root)
         if args.payload_json:
             if args.question or args.question_text or args.question_file:
                 raise ValueError("--payload-json cannot be combined with --question, positional question text, or --question-file")
@@ -167,7 +169,8 @@ def main() -> int:
         return 2
 
     env_bundle = build_opencode_env("opencode")
-    cmd = [args.opencode_bin, "run", "--dir", args.dir]
+    opencode_dir = args.dir if args.dir != "." else str(project_root)
+    cmd = [args.opencode_bin, "run", "--dir", opencode_dir]
     if DEFAULT_OPENCODE_MODEL:
         cmd.extend(["-m", DEFAULT_OPENCODE_MODEL])
 
@@ -220,6 +223,7 @@ def main() -> int:
             env_bundle=env_bundle,
             timeout_sec=args.timeout_sec,
             preview_lines=args.preview_lines,
+            cwd=str(project_root),
             wait_banner=WAIT_BANNER,
             stdout_preview_label="[preview stdout] ",
             stderr_preview_label="[preview stderr] ",

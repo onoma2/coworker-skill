@@ -28,6 +28,7 @@ from coworker_lib import (
     get_coworker_guidelines_text,
     get_model_for_role,
     get_recent_history_text,
+    infer_project_root,
     looks_like_env_failure,
     looks_like_gemini_failure,
     read_corpus,
@@ -136,14 +137,13 @@ def main() -> int:
         paths = args.paths or []
         if args.context and args.context not in paths:
             paths.insert(0, args.context)
+        project_root = infer_project_root([*paths, args.target], fallback=os.getcwd())
 
-        corpus = ""
         if paths:
             try:
-                paths = validate_existing_paths(paths)
-                corpus = read_corpus(paths)
+                paths = validate_existing_paths(paths, project_root=project_root)
             except Exception as exc:
-                print(f"[ERROR: failed to read context files: {exc}]", file=sys.stderr)
+                print(f"[ERROR: failed to validate context paths: {exc}]", file=sys.stderr)
                 return 1
 
         prompt = render_generation_prompt(
@@ -151,7 +151,8 @@ def main() -> int:
                 mode="generation",
                 primary_text=args.spec,
                 system=args.system,
-                corpus=corpus,
+                corpus="",
+                context_paths=tuple(paths),
                 target=args.target,
                 guidelines=get_coworker_guidelines_text(),
                 consensus=get_consensus_summary_text(),
@@ -171,6 +172,7 @@ def main() -> int:
                 env_bundle=build_gemini_env("gemini"),
                 timeout_sec=args.timeout_sec,
                 preview_lines=args.preview_lines,
+                cwd=str(project_root),
                 wait_banner=WAIT_BANNER,
                 stdout_preview_label="[preview stdout] ",
                 stderr_preview_label="[preview stderr] ",
@@ -242,7 +244,7 @@ def main() -> int:
         target = pathlib.Path(args.target)
         
         try:
-            safe_file_write(target, content)
+            safe_file_write(target, content, project_root=project_root)
             print(f"[wrapper] Wrote {target} ({len(content)} chars)", file=sys.stderr)
         except StaleFileError as exc:
             print(f"[ERROR: {exc}]", file=sys.stderr)
